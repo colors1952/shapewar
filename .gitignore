@@ -3,3 +3,5 @@ shapewar.exe
 shapetest
 shapetest-asan
 third_party/
+shapewar.cfg
+shapetest.cfg

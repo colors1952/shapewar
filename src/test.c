@@ -2,6 +2,7 @@
 #include "sim.h"
 #include "armycode.h"
 #include "lobby.h"
+#include "settings.h"
 #include "rng.h"
 #include <stdio.h>
 #include <string.h>
@@ -431,6 +432,28 @@ static void test_decoder_handles_any_code(void)
     CHECK(accepted > 0);
 }
 
+static void test_settings_survive_restart(void)
+{
+    const char *path = "shapetest.cfg";
+    Settings s = { 0 }, back;
+    for (int id = 0; id < SET_COUNT; id++) {        /* every value of every setting */
+        do {
+            settings_cycle(&s, id);
+            CHECK(settings_save(&s, path));
+            settings_load(&back, path);
+            CHECK(!memcmp(&s, &back, sizeof s));
+        } while (s.v[id] != 0);
+    }
+    remove(path);
+    settings_load(&back, path);
+    CHECK(!memcmp(&back, &(Settings){ 0 }, sizeof back));
+
+    for (int i = 0; i < FIGHT_SPEED_COUNT - 1; i++) settings_cycle(&back, SET_FIGHT_SPEED);
+    CHECK(back.v[SET_FIGHT_SPEED] == FIGHT_SPEED_COUNT - 1);
+    settings_cycle(&back, SET_FIGHT_SPEED);
+    CHECK(back.v[SET_FIGHT_SPEED] == 0);                    /* wraps after the fastest */
+}
+
 int main(void)
 {
     int longest = 0, wins[OUTCOME_COUNT] = { 0 };
@@ -451,6 +474,7 @@ int main(void)
     test_arrows_fit();
     test_approved_shots_land();
     test_decoder_handles_any_code();
+    test_settings_survive_restart();
     printf("longest code: %d chars | red wins %d, blue wins %d, draws %d\n",
            longest, wins[OUTCOME_RED_WINS], wins[OUTCOME_BLUE_WINS], wins[OUTCOME_DRAW]);
     puts(fail ? "SOME TESTS FAILED" : "all tests passed");

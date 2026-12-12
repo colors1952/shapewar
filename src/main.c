@@ -1,5 +1,5 @@
 /*
- * main.c - 2D top-down front end (raylib): the start menu, then maps input to
+ * main.c - 2D top-down front end (raylib): the menus, then maps input to
  * Lobby actions and draws the Lobby / Sim; all game rules live in lobby.c, world.c and sim.c.
  * A 3D view later = replace the draw_* functions with Camera3D + DrawCube /
  * DrawSphere / DrawModel calls that use the same unit positions (x/FIX, y/FIX)
@@ -9,6 +9,7 @@
 #include "sim.h"
 #include "armycode.h"
 #include "lobby.h"
+#include "settings.h"
 #include <assert.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -19,11 +20,13 @@
 #define MAP_PX (MAP_W * TILE)
 #define MAP_PY (MAP_H * TILE)
 #define HUD_H  132
-#define MAX_SPEED_SHIFT 4          /* fight speed = 1 << shift: x1 .. x16 */
+#define WIN_H  (MAP_PY + HUD_H)
+#define MAX_SPEED_SHIFT (FIGHT_SPEED_COUNT - 1)   /* fight speed = 1 << shift */
 #define REPO_URL "github.com/colors1952/shapewar"
 
 typedef enum {
-    MODE_MENU, MODE_INFO, MODE_QUIT, MODE_PLACE, MODE_TYPE_CODE, MODE_FIGHT, MODE_COUNT
+    MODE_MENU, MODE_INFO, MODE_QUIT, MODE_SETTINGS, MODE_VIDEO, MODE_INTERFACE, MODE_GAMEPLAY,
+    MODE_PLACE, MODE_TYPE_CODE, MODE_FIGHT, MODE_COUNT
 } Mode;
 
 typedef struct {                   /* MODE_FIGHT */
@@ -44,18 +47,23 @@ typedef struct {
     UnitType sel;                  /* unit type to place */
     Fight    fight;
     Input    input;
+    Settings settings;
+    char     settings_path[512];
     char     status[200];
     uint32_t rng;
     int      quit;                 /* the main loop stops after this frame */
 } Game;
 
-typedef struct {
-    const char *label;
-    void (*press)(Game *);         /* NULL = not built yet: drawn dimmed, can't be clicked */
+typedef struct Button Button;
+struct Button {
+    const char *label;             /* NULL = labelled by `setting` and its value */
+    void (*press)(Game *, const Button *);  /* NULL = not built yet: drawn dimmed, can't be clicked */
+    Mode        to;                /* for go */
+    SettingId   setting;           /* for change_setting */
     KeyboardKey key;               /* also pressed by this key; KEY_NULL = mouse only */
-} Button;
+};
 
-typedef struct {                   /* MODE_MENU, MODE_INFO, MODE_QUIT: a title over a column of buttons */
+typedef struct {                   /* the menu modes: a title over a column of buttons */
     const char   *title;
     const char   *subtitle;        /* NULL = none */
     const Button *b;
@@ -167,33 +175,62 @@ static void random_opponent(Game *g)
 
 static void start_fight(Game *g)
 {
-    Fight f = { 0 };
+    Fight f = { .speed_shift = g->settings.v[SET_FIGHT_SPEED] };
     const char *err = lobby_start(&g->lobby, &f.sim, &f.seat);
     if (err) { say(g, "Can't fight yet: %s. (Ctrl+V or H loads an army code, R a random opponent.)", err); return; }
     g->fight = f;
     g->mode = MODE_FIGHT;
 }
 
-static void go_place(Game *g) { g->mode = MODE_PLACE; }
-static void go_info(Game *g)  { g->mode = MODE_INFO; }
-static void go_menu(Game *g)  { g->mode = MODE_MENU; }
-static void go_quit(Game *g)  { g->mode = MODE_QUIT; }
-static void quit_game(Game *g) { g->quit = 1; }
-static void open_repo(Game *g) { (void)g; OpenURL("https://" REPO_URL); }
+static void go(Game *g, const Button *b)        { g->mode = b->to; }
+static void quit_game(Game *g, const Button *b) { (void)b; g->quit = 1; }
+static void open_repo(Game *g, const Button *b) { (void)g; (void)b; OpenURL("https://" REPO_URL); }
+
+static void change_setting(Game *g, const Button *b)
+{
+    settings_cycle(&g->settings, b->setting);
+    if (!settings_save(&g->settings, g->settings_path))
+        TraceLog(LOG_WARNING, "could not save settings to %s", g->settings_path);
+}
+
+#define GO(text, mode, k)  { .label = text, .press = go, .to = mode, .key = k }
+#define BACK_TO(mode)      GO("BACK [ESC]", mode, KEY_ESCAPE)
+#define SETTING(id)        { .press = change_setting, .setting = id }
+#define NOT_BUILT(text)    { .label = text }
 
 static const Button MAIN_BUTTONS[] = {
-    { "MULTIPLAYER", go_place, KEY_NULL }, { "SINGLEPLAYER", NULL, KEY_NULL },
-    { "SETTINGS", NULL, KEY_NULL }, { "INFO", go_info, KEY_NULL }, { "QUIT [ESC]", go_quit, KEY_ESCAPE },
+    GO("MULTIPLAYER", MODE_PLACE, KEY_NULL), NOT_BUILT("SINGLEPLAYER"),
+    GO("SETTINGS", MODE_SETTINGS, KEY_NULL), GO("INFO", MODE_INFO, KEY_NULL),
+    GO("QUIT [ESC]", MODE_QUIT, KEY_ESCAPE),
 };
-static const Button INFO_BUTTONS[] = { { REPO_URL, open_repo, KEY_NULL }, { "BACK [ESC]", go_menu, KEY_ESCAPE } };
-static const Button QUIT_BUTTONS[] = { { "YES [ENTER]", quit_game, KEY_ENTER }, { "NO [ESC]", go_menu, KEY_ESCAPE } };
+static const Button INFO_BUTTONS[] = { { .label = REPO_URL, .press = open_repo }, BACK_TO(MODE_MENU) };
+static const Button QUIT_BUTTONS[] = {
+    { .label = "YES [ENTER]", .press = quit_game, .key = KEY_ENTER }, GO("NO [ESC]", MODE_MENU, KEY_ESCAPE),
+};
+static const Button SETTINGS_BUTTONS[] = {
+    GO("VIDEO", MODE_VIDEO, KEY_NULL), NOT_BUILT("SOUND"),
+    GO("INTERFACE", MODE_INTERFACE, KEY_NULL), GO("GAMEPLAY", MODE_GAMEPLAY, KEY_NULL),
+    BACK_TO(MODE_MENU),
+};
+static const Button VIDEO_BUTTONS[] = { SETTING(SET_FULLSCREEN), BACK_TO(MODE_SETTINGS) };
+static const Button INTERFACE_BUTTONS[] = {
+    SETTING(SET_HP_BARS), SETTING(SET_CHECKSUM), BACK_TO(MODE_SETTINGS),
+};
+static const Button GAMEPLAY_BUTTONS[] = { SETTING(SET_FIGHT_SPEED), BACK_TO(MODE_SETTINGS) };
 
-static const Menu *const MENU_OF[] = {
-    [MODE_MENU] = &(Menu){ "SHAPEWAR", NULL, MAIN_BUTTONS, sizeof MAIN_BUTTONS / sizeof MAIN_BUTTONS[0] },
-    [MODE_INFO] = &(Menu){ "INFO",
-        "Shapewar is free and open source software. Get the source code here:",
-        INFO_BUTTONS, sizeof INFO_BUTTONS / sizeof INFO_BUTTONS[0] },
-    [MODE_QUIT] = &(Menu){ "QUIT?",    NULL, QUIT_BUTTONS, sizeof QUIT_BUTTONS / sizeof QUIT_BUTTONS[0] },
+#define MENU(title, subtitle, buttons) \
+    &(Menu){ title, subtitle, buttons, sizeof buttons / sizeof buttons[0] }
+/* NULL = not a menu: the mode has its own MODES entry */
+static const Menu *const MENU_OF[MODE_COUNT] = {
+    [MODE_MENU]      = MENU("SHAPEWAR", NULL, MAIN_BUTTONS),
+    [MODE_INFO]      = MENU("INFO", "Shapewar is free and open source software. Get the source code here:",
+                            INFO_BUTTONS),
+    [MODE_QUIT]      = MENU("QUIT?", NULL, QUIT_BUTTONS),
+    [MODE_SETTINGS]  = MENU("SETTINGS", NULL, SETTINGS_BUTTONS),
+    [MODE_VIDEO]     = MENU("VIDEO", NULL, VIDEO_BUTTONS),
+    [MODE_INTERFACE] = MENU("INTERFACE", NULL, INTERFACE_BUTTONS),
+    [MODE_GAMEPLAY]  = MENU("GAMEPLAY", "Speed every fight starts at. UP/DOWN still changes it.",
+                            GAMEPLAY_BUTTONS),
 };
 
 /* shared by update_menu and draw_menu so clicks land where buttons are drawn */
@@ -283,10 +320,9 @@ static void draw_shape(UnitType type, Color col, int face, float cx, float cy)
     DRAW_BODY[type]((Vector2){ cx, cy }, face > 0 ? 0.0f : 180.0f, col, (Color){ 15, 15, 20, 255 });
 }
 
-/* only damaged units get a bar */
-static void draw_hp_bar(float cx, float cy, float hpfrac)
+static void draw_hp_bar(float cx, float cy, float hpfrac, HpBars shown)
 {
-    if (hpfrac >= 1.0f) return;
+    if (shown == HP_BARS_OFF || (shown == HP_BARS_DAMAGED && hpfrac >= 1.0f)) return;
     DrawRectangle((int)cx - 10, (int)cy - 17, 20, 3, (Color){ 30, 30, 30, 220 });
     DrawRectangle((int)cx - 10, (int)cy - 17, (int)(20 * hpfrac), 3, (Color){ 90, 230, 90, 255 });
 }
@@ -330,18 +366,18 @@ static void draw_lobby(const Game *g)
     DrawText(g->status, 8, y, 14, NOTE_C);
 }
 
-static void draw_menu(const Game *g)
+static void draw_menu(const Game *g, const Menu *m)
 {
-    const Menu *m = MENU_OF[g->mode];
     DrawText(m->title, MAP_PX / 2 - MeasureText(m->title, 80) / 2, 110, 80, RAYWHITE);
     if (m->subtitle) DrawText(m->subtitle, MAP_PX / 2 - MeasureText(m->subtitle, 20) / 2, 208, 20, LIGHTGRAY);
     for (int i = 0; i < m->n; i++) {
         Rectangle r = button_rect(i);
         int hot = button_hot(m, i);
+        const char *label = m->b[i].label ? m->b[i].label : settings_label(&g->settings, m->b[i].setting);
         Color ink = !m->b[i].press ? (Color){ 90, 92, 100, 255 } : hot ? YELLOW : RAYWHITE;
         DrawRectangleRec(r, hot ? (Color){ 52, 56, 68, 255 } : (Color){ 36, 39, 48, 255 });
         DrawRectangleLinesEx(r, 2, ink);
-        DrawText(m->b[i].label, (int)(r.x + r.width / 2) - MeasureText(m->b[i].label, 30) / 2,
+        DrawText(label, (int)(r.x + r.width / 2) - MeasureText(label, 30) / 2,
                  (int)r.y + 15, 30, ink);
     }
 }
@@ -382,7 +418,7 @@ static void draw_fight(const Game *g)
         if (!u->alive) continue;
         float cx = (float)u->x * TILE / FIX, cy = (float)u->y * TILE / FIX;
         draw_shape(u->type, u->team == TEAM_RED ? RED_C : BLUE_C, facing(u->team), cx, cy);
-        draw_hp_bar(cx, cy, (float)u->hp / UNIT_DEFS[u->type].hp);
+        draw_hp_bar(cx, cy, (float)u->hp / UNIT_DEFS[u->type].hp, g->settings.v[SET_HP_BARS]);
     }
     for (int i = 0; i < MAX_PROJ; i++) {
         const Proj *p = &s->pr[i];
@@ -401,7 +437,9 @@ static void draw_fight(const Game *g)
              alive[TEAM_RED], alive[TEAM_BLUE], SEAT_TXT[f->seat]),
              8, y, 18, RAYWHITE);
     DrawText("SPACE pause   UP/DOWN speed   R restart   ESC back to placement", 8, y + 26, 14, LIGHTGRAY);
-    DrawText(TextFormat("sim checksum %08X (should match on both PCs)", sim_checksum(s)), 8, y + 46, 14, LIGHTGRAY);
+    if (g->settings.v[SET_CHECKSUM] == CHECKSUM_ON)
+        DrawText(TextFormat("sim checksum %08X (should match on both PCs)", sim_checksum(s)),
+                 8, y + 46, 14, LIGHTGRAY);
     if (s->outcome != OUTCOME_RUNNING) {
         static const char *VERDICT_TXT[VERDICT_COUNT] = {
             [VERDICT_WIN] = "YOU WIN", [VERDICT_LOSE] = "YOU LOSE", [VERDICT_DRAW] = "DRAW",
@@ -416,11 +454,10 @@ static void draw_fight(const Game *g)
 }
 
 /* ---- input -------------------------------------------------------------- */
-static void update_menu(Game *g)
+static void update_menu(Game *g, const Menu *m)
 {
-    const Menu *m = MENU_OF[g->mode];
     for (int i = 0; i < m->n; i++)
-        if (button_pressed(m, i)) { m->b[i].press(g); return; }
+        if (button_pressed(m, i)) { m->b[i].press(g, &m->b[i]); return; }
 }
 
 static void update_place(Game *g)
@@ -487,19 +524,43 @@ static void update_fight(Game *g)
     if (f->acc >= 1.0f) f->acc = 0;                 /* too far behind: drop the backlog */
 }
 
-static const struct { void (*update)(Game *); void (*draw)(const Game *); } MODES[] = {
-    [MODE_MENU]      = { update_menu,      draw_menu      },
-    [MODE_INFO]      = { update_menu,      draw_menu      },
-    [MODE_QUIT]      = { update_menu,      draw_menu      },
+/* the modes that are not menus; main() checks that every mode is one or the other */
+static const struct { void (*update)(Game *); void (*draw)(const Game *); } MODES[MODE_COUNT] = {
     [MODE_PLACE]     = { update_place,     draw_place     },
     [MODE_TYPE_CODE] = { update_type_code, draw_type_code },
     [MODE_FIGHT]     = { update_fight,     draw_fight     },
 };
-_Static_assert(sizeof MODES / sizeof MODES[0] == MODE_COUNT, "every mode needs a MODES entry");
+
+static void update_mode(Game *g)
+{
+    if (MENU_OF[g->mode]) update_menu(g, MENU_OF[g->mode]);
+    else MODES[g->mode].update(g);
+}
+
+static void draw_mode(const Game *g)
+{
+    if (MENU_OF[g->mode]) draw_menu(g, MENU_OF[g->mode]);
+    else MODES[g->mode].draw(g);
+}
+
+/* ---- window ------------------------------------------------------------- */
+/* The game is laid out for MAP_PX x WIN_H; fullscreen scales that up and
+ * centres it. Returns the camera to draw with and maps the mouse back. */
+static Camera2D fit_window(int fullscreen)
+{
+    if (IsWindowState(FLAG_BORDERLESS_WINDOWED_MODE) != fullscreen) ToggleBorderlessWindowed();
+    float w = (float)GetScreenWidth(), h = (float)GetScreenHeight();
+    float zoom = w / MAP_PX < h / WIN_H ? w / MAP_PX : h / WIN_H;
+    Vector2 offset = { (w - MAP_PX * zoom) / 2, (h - WIN_H * zoom) / 2 };
+    SetMouseOffset((int)-offset.x, (int)-offset.y);
+    SetMouseScale(1 / zoom, 1 / zoom);
+    return (Camera2D){ .offset = offset, .zoom = zoom };
+}
 
 int main(int argc, char **argv)
 {
     static Game g;
+    for (int m = 0; m < MODE_COUNT; m++) assert(MENU_OF[m] || (MODES[m].update && MODES[m].draw));
     g.rng = (uint32_t)time(NULL);
     g.mode = MODE_MENU;
     g.sel = U_CIRCLE;
@@ -508,16 +569,21 @@ int main(int argc, char **argv)
     if (argc > 1 && import_text(&g, argv[1]))       /* ./shapewar <opponent code> */
         g.mode = MODE_PLACE;
 
-    InitWindow(MAP_PX, MAP_PY + HUD_H, "Shapewar prototype");
+    InitWindow(MAP_PX, WIN_H, "Shapewar prototype");
     SetExitKey(KEY_NULL);                            /* ESC = back, not quit */
     SetTargetFPS(60);
     set_glyph(GetFontDefault(), 'S', GLYPH_S);
+    snprintf(g.settings_path, sizeof g.settings_path, "%sshapewar.cfg", GetApplicationDirectory());
+    settings_load(&g.settings, g.settings_path);
 
     while (!g.quit && !WindowShouldClose()) {
-        MODES[g.mode].update(&g);
+        Camera2D view = fit_window(g.settings.v[SET_FULLSCREEN] == FULLSCREEN_ON);
+        update_mode(&g);
         BeginDrawing();
         ClearBackground((Color){ 24, 26, 32, 255 });
-        MODES[g.mode].draw(&g);
+        BeginMode2D(view);
+        draw_mode(&g);
+        EndMode2D();
         EndDrawing();
     }
     CloseWindow();

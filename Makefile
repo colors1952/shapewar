@@ -5,8 +5,8 @@
 #   make shapewar.exe -> Windows build, cross-compiled with mingw-w64 (own raylib copy)
 CC      ?= cc
 CFLAGS  ?= -O2 -std=c11 -Wall -Wextra
-CORE     = src/world.c src/sim.c src/armycode.c src/lobby.c
-HEADERS  = src/world.h src/sim.h src/armycode.h src/lobby.h src/rng.h
+CORE     = src/world.c src/sim.c src/armycode.c src/lobby.c src/settings.c
+HEADERS  = src/world.h src/sim.h src/armycode.h src/lobby.h src/settings.h src/rng.h
 
 RAYLIB_VER  = 5.5
 RAYLIB_URL  = https://github.com/raysan5/raylib.git

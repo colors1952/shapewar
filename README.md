@@ -21,9 +21,10 @@ and watch both armies fight. Offline, 2D, C + raylib.
 
 ## Controls
 
-Menu: click a button (SINGLEPLAYER and SETTINGS are greyed out until they exist);
-MULTIPLAYER goes to placement, INFO shows the project link (click it to open). ESC goes back;
-on the main menu it asks to quit: ENTER quits, ESC cancels.
+Menu: click a button (SINGLEPLAYER is greyed out until it exists);
+MULTIPLAYER goes to placement, SETTINGS has video, interface and gameplay pages (sound is greyed
+out; click a setting to change it, saved in shapewar.cfg next to the game), INFO shows the project
+link (click it to open). ESC goes back; on the main menu it asks to quit: ENTER quits, ESC cancels.
 Placement: 1/2/3 pick shape - LMB place - RMB remove - C clear -
 M next map - R random opponent - H type opponent's code by hand (ENTER loads) - Ctrl+C copy yours - Ctrl+V paste theirs -
 SPACE fight - ESC menu.
@@ -39,8 +40,9 @@ Fight: SPACE pause - UP/DOWN speed - R restart - ESC back.
                        version is refused by name. army_import() decodes AND validates
     src/lobby.[ch]     pre-fight rules: map, your army and its code, the opponent,
                        who plays red, and what the outcome means for you (lobby_verdict)
+    src/settings.[ch]  player preferences and the file that keeps them
     src/rng.h          tiny deterministic RNG for random armies
-    src/main.c         raylib 2D front end: start menu, input -> Lobby actions, draws Lobby/Sim
+    src/main.c         raylib 2D front end: menus, input -> Lobby actions, draws Lobby/Sim
     src/test.c         headless tests, incl. a two-PC code swap
 
 ## Rules in the prototype

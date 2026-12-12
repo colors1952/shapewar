@@ -1,0 +1,62 @@
+/*
+ * sim.h - the deterministic battle (sim.c). Static rules live in world.h.
+ * NO graphics, NO libraries, NO floats.
+ *
+ * Everything here uses integers only, so two computers that feed in the same
+ * two armies get bit-identical fights. That is what makes the "exchange a short
+ * code and watch the same battle" idea work. Keep it that way: the renderer
+ * (2D now, 3D later) only ever READS Sim; it never changes it.
+ *
+ * Every tick is simultaneous: all units decide from the same snapshot, then
+ * everything is applied together, so neither side gains from acting first.
+ */
+#ifndef SIM_H
+#define SIM_H
+
+#include "world.h"
+
+#define TICK_HZ    30
+#define MAX_UNITS  64
+#define MAX_PROJ   128
+#define MAX_TICKS  (TICK_HZ * 120)  /* 2 minute fight cap */
+
+_Static_assert(2 * MAX_PLACED <= MAX_UNITS, "two full armies must fit MAX_UNITS");
+
+typedef enum {
+    OUTCOME_RUNNING = 0, OUTCOME_RED_WINS, OUTCOME_BLUE_WINS, OUTCOME_DRAW, OUTCOME_COUNT
+} Outcome;
+
+typedef struct {
+    int32_t x, y;
+    int16_t hp, cd;
+    uint8_t type, team, alive, _pad;
+} Unit;
+
+typedef struct {
+    int32_t x, y, vx, vy;
+    int16_t dmg, life;
+    uint8_t team, alive;
+    uint8_t ox, oy, ax, ay;   /* origin tile / aim tile: shots ignore these */
+} Proj;
+
+typedef struct {
+    const Map *map;                   /* map_get(mapid): shared, never changes */
+    Unit     u[MAX_UNITS];
+    int      nu;
+    Proj     pr[MAX_PROJ];
+    int      tick;
+    Outcome  outcome;
+    uint16_t flow[2][MAP_H][MAP_W];   /* [team] = BFS distance to nearest enemy */
+} Sim;
+
+/* Both armies valid (so canonical) and in their own frames; use army_cmp to
+ * decide which is red. */
+void     sim_init(Sim *s, int mapid, const Army *red, const Army *blue);
+void     sim_step(Sim *s);
+uint32_t sim_checksum(const Sim *s);   /* all fight state: compare two machines */
+/* The most arrows two legal armies can have in flight at once: every archer
+ * they can field, each with every arrow it fires within one arrow lifetime.
+ * Must be <= MAX_PROJ; tune MAX_PROJ if new unit stats push it past. */
+int      sim_max_arrows(void);
+
+#endif

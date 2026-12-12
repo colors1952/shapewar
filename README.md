@@ -1,0 +1,70 @@
+# Shapewar prototype
+
+Place shapes on your half of the map, get a short code, swap codes with a friend,
+and watch both armies fight. Offline, 2D, C + raylib.
+
+## Install tools (Debian / Ubuntu)
+
+    sudo apt update && sudo apt install -y build-essential git pkg-config \
+        libgl1-mesa-dev libx11-dev libxrandr-dev libxi-dev libxcursor-dev libxinerama-dev
+
+## Build and run
+
+    make            # first run clones + builds raylib 5.5 into ./third_party (~20 s)
+    ./shapewar
+    ./shapewar <opponent-code>     # optional: preload an opponent, opens on placement
+    make test       # headless sim + army code tests, needs only a C compiler
+    make shapewar.exe   # Windows build, cross-compiled (sudo apt install mingw-w64)
+
+(If your distro ships `libraylib-dev` -- Debian testing, Ubuntu 26.10+ -- install it and
+`make` will use it instead of building its own copy.)
+
+## Controls
+
+Menu: click a button (SINGLEPLAYER and SETTINGS are greyed out until they exist);
+MULTIPLAYER goes to placement, INFO shows the project link (click it to open). ESC goes back;
+on the main menu it asks to quit: ENTER quits, ESC cancels.
+Placement: 1/2/3 pick shape - LMB place - RMB remove - C clear -
+M next map - R random opponent - H type opponent's code by hand (ENTER loads) - Ctrl+C copy yours - Ctrl+V paste theirs -
+SPACE fight - ESC menu.
+Fight: SPACE pause - UP/DOWN speed - R restart - ESC back.
+
+## Layout
+
+    src/world.[ch]     the static rules: unit stats, maps, armies, and the one
+                       definition of a legal army (army_validate)
+    src/sim.[ch]       deterministic integer-only battle sim (no libs, no floats)
+    src/armycode.[ch]  army <-> base32 text code (11 bits/unit + 11-bit header with
+                       version, map and count + 1 checksum char); a code from another
+                       version is refused by name. army_import() decodes AND validates
+    src/lobby.[ch]     pre-fight rules: map, your army and its code, the opponent,
+                       who plays red, and what the outcome means for you (lobby_verdict)
+    src/rng.h          tiny deterministic RNG for random armies
+    src/main.c         raylib 2D front end: start menu, input -> Lobby actions, draws Lobby/Sim
+    src/test.c         headless tests, incl. a two-PC code swap
+
+## Rules in the prototype
+
+Sides: you always place on the left half. Nobody picks red or blue: when the fight
+starts, both PCs order the two armies the same way (army_cmp) and the first one plays
+red on the left, the other is mirrored onto the right. Maps are mirror-symmetric and
+every tick is simultaneous (all units decide from the same snapshot, then everything is
+applied at once), so neither colour has an edge, and both players always see the
+identical battle. If both players field the identical army it is a mirror match: both
+screens say so and report the winning colour instead of "you win/lose".
+
+Maps: a code carries its map, and both of you must be on the same one. A code for another
+map is refused, with the map it needs: press M to get there (units that don't fit are
+dropped), then send your code. Before you place anything, loading a code just moves you to
+its map, so `./shapewar <code>` works from any map.
+
+Terrain: water blocks walking, forest blocks arrows, building blocks both.
+Shapes: Circle (cost 1, melee), Triangle (2, ranged, arrows hit the first enemy in their path),
+Square (3, slow heavy melee). Budget 24. Stats live in the UnitDef table in world.c.
+
+## Path to 3D
+
+The sim already stores positions on a grid (x/FIX, y/FIX in tiles). A 3D view is a new
+draw function: Camera3D + DrawCube/DrawSphere per unit at (x, height(terrain), y), tiles as
+extruded cubes, UpdateCamera(&cam, CAMERA_FREE) to fly around. The core (world.c, sim.c, armycode.c,
+lobby.c) stays untouched.

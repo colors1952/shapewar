@@ -1,0 +1,458 @@
+/* Headless tests: no graphics needed.  `make test` */
+#include "sim.h"
+#include "armycode.h"
+#include "lobby.h"
+#include "rng.h"
+#include <stdio.h>
+#include <string.h>
+
+static int fail;
+static int check(int ok, int line, const char *what)
+{
+    if (!ok) { printf("FAIL line %d: %s\n", line, what); fail = 1; }
+    return ok;
+}
+/* evaluates to whether c held, so a test can stop when the rest depends on it */
+#define CHECK(c) check(!!(c), __LINE__, #c)
+
+static uint32_t rng = 12345;
+
+static Sim run(Sim s)
+{
+    while (s.outcome == OUTCOME_RUNNING) sim_step(&s);
+    return s;
+}
+
+static int same_army(Army a, Army b) { return army_cmp(&a, &b) == 0; }
+
+/* Armies are written for the left half and mirrored for blue, so every map
+ * must be mirror-symmetric or one side would get a different battlefield. */
+static void test_maps_symmetric(void)
+{
+    for (int id = 0; id < NUM_MAPS; id++) {
+        const Map *m = map_get(id);
+        for (int y = 0; y < MAP_H; y++)
+            for (int x = 0; x < HALF_W; x++) CHECK(m->t[y][x] == m->t[y][MIRROR_X(x)]);
+    }
+}
+
+/* Two players on two PCs swap codes at the same time. Both must run the
+ * identical fight and agree on who won. */
+static void test_code_swap(int map, int *longest, int wins[OUTCOME_COUNT])
+{
+    Lobby a, b;
+    lobby_init(&a, map); lobby_init(&b, map);
+    a.mine = army_random(map_get(map), &rng);
+    b.mine = army_random(map_get(map), &rng);
+    CHECK(!army_validate(map_get(map), &a.mine) && !army_validate(map_get(map), &b.mine));
+
+    char ha[CODE_BUF], hb[CODE_BUF];
+    CHECK(lobby_code(&a, ha) > 0 && lobby_code(&b, hb) > 0);
+    if ((int)strlen(ha) > *longest) *longest = (int)strlen(ha);
+
+    CHECK(lobby_import(&a, hb) == NULL && a.mapid == map && same_army(a.opp, b.mine));
+    CHECK(lobby_import(&b, ha) == NULL && b.mapid == map && same_army(b.opp, a.mine));
+    char back[CODE_BUF];
+    CHECK(lobby_opp_code(&a, back) > 0 && !strcmp(back, hb));   /* their code round-trips */
+
+    Sim sa, sb; Seat ta, tb;
+    int started_a = CHECK(lobby_start(&a, &sa, &ta) == NULL);
+    int started_b = CHECK(lobby_start(&b, &sb, &tb) == NULL);
+    if (!started_a || !started_b) return;            /* no fight to run */
+    if (same_army(a.mine, b.mine)) CHECK(ta == SEAT_MIRROR && tb == SEAT_MIRROR);
+    else CHECK((ta == SEAT_RED && tb == SEAT_BLUE) || (ta == SEAT_BLUE && tb == SEAT_RED));
+    sa = run(sa); sb = run(sb);
+    CHECK(sim_checksum(&sa) == sim_checksum(&sb));
+    CHECK(sa.outcome == sb.outcome);
+    wins[sa.outcome]++;
+
+    /* the two screens: one says YOU WIN and the other YOU LOSE, or both agree */
+    Verdict va = lobby_verdict(ta, sa.outcome), vb = lobby_verdict(tb, sb.outcome);
+    if (va == VERDICT_WIN || va == VERDICT_LOSE)
+        CHECK(vb == (va == VERDICT_WIN ? VERDICT_LOSE : VERDICT_WIN));
+    else
+        CHECK(va == vb && va != VERDICT_RUNNING);
+
+    /* a single-character typo must be rejected, and leave the lobby alone */
+    char bad[CODE_BUF]; strcpy(bad, ha); bad[3] = (bad[3] == '7') ? '8' : '7';
+    Army before = b.opp;
+    CHECK(lobby_import(&b, bad) != NULL && same_army(b.opp, before));
+}
+
+/* A code for another map is refused while you have units (switching would
+ * change your code under you), leaving the lobby alone. With no units you move
+ * to its map. Switching yourself with lobby_set_map then lets it in. */
+static void test_import_needs_same_map(void)
+{
+    for (int i = 0; i < 40; i++) {
+        Lobby a, b;
+        lobby_init(&a, 2); lobby_init(&b, 0);
+        a.mine = army_random(map_get(2), &rng);
+        b.mine = army_random(map_get(0), &rng);
+        lobby_random_opponent(&b, &rng);
+        char ha[CODE_BUF];
+        CHECK(lobby_code(&a, ha) > 0);
+
+        Lobby before = b;
+        CHECK(lobby_import(&b, ha) != NULL);
+        CHECK(b.mapid == 0 && same_army(b.mine, before.mine) && same_army(b.opp, before.opp));
+
+        Lobby empty; lobby_init(&empty, 0);
+        char none[CODE_BUF];
+        CHECK(lobby_code(&empty, none) == 0);               /* no units: no code */
+        CHECK(lobby_import(&empty, ha) == NULL && empty.mapid == 2 && same_army(empty.opp, a.mine));
+
+        int n = b.mine.n, dropped = lobby_set_map(&b, 2);
+        CHECK(b.mapid == 2 && b.opp.n == 0 && dropped == n - b.mine.n);
+        CHECK(b.mine.n == 0 || !army_validate(map_get(2), &b.mine));
+        CHECK(lobby_import(&b, ha) == NULL && same_army(b.opp, a.mine));
+    }
+}
+
+/* Both players field the identical army: nobody is "red", both PCs know it,
+ * and they still see the same fight. */
+static void test_mirror_match(void)
+{
+    Lobby a, b;
+    lobby_init(&a, 1); lobby_init(&b, 1);
+    a.mine = b.mine = army_random(map_get(1), &rng);
+    char h[CODE_BUF];
+    CHECK(army_encode(&a.mine, 1, h, sizeof h) > 0);
+    CHECK(lobby_import(&a, h) == NULL);
+    CHECK(lobby_import(&b, h) == NULL);
+    Sim sa, sb; Seat ta, tb;
+    int started_a = CHECK(lobby_start(&a, &sa, &ta) == NULL);
+    int started_b = CHECK(lobby_start(&b, &sb, &tb) == NULL);
+    if (!started_a || !started_b) return;            /* no fight to run */
+    CHECK(ta == SEAT_MIRROR && tb == SEAT_MIRROR);
+    sa = run(sa); sb = run(sb);
+    CHECK(sim_checksum(&sa) == sim_checksum(&sb));
+    CHECK(lobby_verdict(ta, sa.outcome) == VERDICT_DRAW && lobby_verdict(tb, sb.outcome) == VERDICT_DRAW);
+}
+
+/* Every seat reads every outcome the way the screen should say it. */
+static void test_verdicts(void)
+{
+    static const Verdict want[SEAT_COUNT][OUTCOME_COUNT] = {
+        /*               RUNNING          RED_WINS           BLUE_WINS          DRAW */
+        [SEAT_RED]    = { VERDICT_RUNNING, VERDICT_WIN,      VERDICT_LOSE,      VERDICT_DRAW },
+        [SEAT_BLUE]   = { VERDICT_RUNNING, VERDICT_LOSE,     VERDICT_WIN,       VERDICT_DRAW },
+        [SEAT_MIRROR] = { VERDICT_RUNNING, VERDICT_RED_WINS, VERDICT_BLUE_WINS, VERDICT_DRAW },
+    };
+    for (Seat seat = 0; seat < SEAT_COUNT; seat++)
+        for (Outcome o = 0; o < OUTCOME_COUNT; o++)
+            CHECK(lobby_verdict(seat, o) == want[seat][o]);
+}
+
+/* Is every red unit matched by a blue unit in the reflected state? */
+static int mirrored(const Sim *s)
+{
+    for (int i = 0; i < s->nu; i++) {
+        const Unit *r = &s->u[i];
+        if (r->team != TEAM_RED) continue;
+        int found = 0;
+        for (int j = 0; j < s->nu && !found; j++) {
+            const Unit *b = &s->u[j];
+            found = b->team == TEAM_BLUE && b->type == r->type && b->x == MAP_W * FIX - r->x &&
+                    b->y == r->y && b->hp == r->hp && b->cd == r->cd && b->alive == r->alive;
+        }
+        if (!found) return 0;
+    }
+    return 1;
+}
+
+/* Neither colour may have an edge: with the same army on both sides, blue
+ * must be red's exact reflection on every tick, so the fight is a draw. */
+static void test_sides_mirror_exactly(void)
+{
+    for (int map = 0; map < NUM_MAPS; map++)
+        for (int i = 0; i < 60; i++) {
+            Army a = army_random(map_get(map), &rng);
+            Sim s; sim_init(&s, map, &a, &a);
+            int ok = mirrored(&s);
+            while (ok && s.outcome == OUTCOME_RUNNING) { sim_step(&s); ok = mirrored(&s); }
+            if (!ok) printf("map %d army %d: symmetry lost at tick %d\n", map, i, s.tick);
+            CHECK(ok && s.outcome == OUTCOME_DRAW);
+        }
+}
+
+/* The lobby refuses to start a fight with an empty side, and says why. */
+static void test_start_needs_both_armies(void)
+{
+    Lobby l; Sim s; Seat seat;
+    lobby_init(&l, 0);
+    CHECK(lobby_start(&l, &s, &seat) != NULL);            /* nothing at all */
+    lobby_random_opponent(&l, &rng);
+    CHECK(lobby_start(&l, &s, &seat) != NULL);            /* no army of yours */
+    l.mine = army_random(map_get(l.mapid), &rng);
+    CHECK(lobby_start(&l, &s, &seat) == NULL);
+}
+
+/* A code that decodes fine but breaks the rules must not get in. */
+static void test_import_validates(void)
+{
+    Army a = { .n = 1, .p = { { U_CIRCLE, 9, 10 } } };   /* the pond on Meadow */
+    CHECK(tile_blocks_move(map_get(0)->t[10][9]));
+    char h[CODE_BUF]; int mid; Army out;
+    CHECK(army_encode(&a, 0, h, sizeof h) > 0);
+    CHECK(army_import(h, &mid, &out) != NULL);
+}
+
+/* An army is always in canonical order, so it has exactly one code: placing
+ * and removing keep the order, and a code listing units out of order is
+ * refused even though it describes a legal army. */
+static void test_canonical_order(void)
+{
+    Lobby l; lobby_init(&l, 0);
+    CHECK(lobby_place(&l, (Placement){ U_CIRCLE, 5, 7 }));
+    CHECK(lobby_place(&l, (Placement){ U_SQUARE, 2, 7 }));
+    CHECK(lobby_place(&l, (Placement){ U_TRIANGLE, 9, 1 }));
+    CHECK(!lobby_place(&l, (Placement){ U_CIRCLE, 2, 7 }));     /* tile taken */
+    CHECK(!army_validate(map_get(0), &l.mine));
+    lobby_remove_at(&l, 2, 7);
+    CHECK(l.mine.n == 2 && !army_validate(map_get(0), &l.mine));
+
+    Army back = { .n = 2, .p = { l.mine.p[1], l.mine.p[0] } };
+    char h[CODE_BUF]; int mid; Army out;
+    CHECK(army_encode(&back, 0, h, sizeof h) > 0);
+    CHECK(army_import(h, &mid, &out) != NULL);
+}
+
+/* Is every unit of x matched by an identical unit of y? (nu equal) */
+static int same_units(const Sim *x, const Sim *y)
+{
+    if (x->nu != y->nu) return 0;
+    for (int i = 0; i < x->nu; i++) {
+        int found = 0;
+        for (int j = 0; j < y->nu && !found; j++)
+            found = !memcmp(&x->u[i], &y->u[j], sizeof x->u[i]);
+        if (!found) return 0;
+    }
+    return 1;
+}
+
+static void reverse_units(Unit *u, int n)
+{
+    for (int lo = 0, hi = n - 1; lo < hi; lo++, hi--) { Unit t = u[lo]; u[lo] = u[hi]; u[hi] = t; }
+}
+
+/* Run s and a copy with each team's units stored in reverse (red holds the
+ * first nred) for up to max_ticks: do they stay the same set of units? */
+static int order_free(Sim s, int nred, int max_ticks)
+{
+    Sim r = s;
+    reverse_units(r.u, nred);
+    reverse_units(r.u + nred, r.nu - nred);
+    for (int t = 0; t < max_ticks && s.outcome == OUTCOME_RUNNING; t++) {
+        sim_step(&s); sim_step(&r);
+        if (!same_units(&s, &r) || s.outcome != r.outcome) return 0;
+    }
+    return 1;
+}
+
+/* No rule may look at a unit's index. Whole fights rarely hit an exact tie,
+ * so the tie-breaks also get set-ups built to land on one. */
+static void test_unit_order_irrelevant(void)
+{
+    for (int map = 0; map < NUM_MAPS; map++)
+        for (int i = 0; i < 15; i++) {
+            Army a = army_random(map_get(map), &rng), b = army_random(map_get(map), &rng);
+            Sim s; sim_init(&s, map, &a, &b);
+            CHECK(order_free(s, a.n, MAX_TICKS));
+        }
+
+    /* a circle with two foes equally far away in its row (Meadow row 1 is open) */
+    Army one = { .n = 1, .p = { { U_CIRCLE, 10, 1 } } };
+    Army two = { .n = 2, .p = { { U_CIRCLE, 0, 1 }, { U_SQUARE, 1, 1 } } };
+    Sim s; sim_init(&s, 0, &one, &two);
+    s.u[1].x = s.u[0].x - 200; s.u[2].x = s.u[0].x + 200;
+    CHECK(order_free(s, 1, 1));
+
+    /* two teammates on the very same spot (same type: they move alike) */
+    Army pair = { .n = 2, .p = { { U_CIRCLE, 0, 1 }, { U_CIRCLE, 1, 1 } } };
+    sim_init(&s, 0, &one, &pair);
+    s.u[1].x = s.u[2].x = s.u[0].x + 2 * FIX;
+    s.u[2].hp = 30;
+    CHECK(order_free(s, 1, 1));
+
+    /* two stacked foes with different hp, two arrows landing on them this tick:
+     * both pick from the same hp, so both hit the weaker one */
+    sim_init(&s, 0, &one, &pair);
+    s.u[2].x = s.u[1].x; s.u[2].hp = 50;
+    Proj arrow = { .x = s.u[1].x, .y = s.u[1].y, .vx = 1, .dmg = 9, .life = 10, .alive = 1 };
+    s.pr[0] = s.pr[1] = arrow;
+    CHECK(order_free(s, 1, 1));
+    Sim t = s; sim_step(&t);
+    CHECK(!t.pr[0].alive && !t.pr[1].alive && t.u[1].hp == 60 && t.u[2].hp == 50 - 2 * 9);
+}
+
+/* Did tile (x0,y0) -> (x1,y1) go diagonally past a tile units can't walk on? */
+static int cuts_corner(const Map *m, int x0, int y0, int x1, int y1)
+{
+    return x0 != x1 && y0 != y1 &&
+           (tile_blocks_move(m->t[y0][x1]) || tile_blocks_move(m->t[y1][x0]));
+}
+
+/* Moving and being pushed apart obey the same corner rule as the flow field.
+ * Two squares overlap by the top-left corner of Meadow's building (tile 18,10),
+ * so the push sends the upper one diagonally up-right, past that corner. */
+static void test_no_corner_cutting(void)
+{
+    Army red = { .n = 2, .p = { { U_SQUARE, 0, 1 }, { U_SQUARE, 1, 1 } } };
+    Army blue = { .n = 1, .p = { { U_CIRCLE, 0, 1 } } };
+    Sim s; sim_init(&s, 0, &red, &blue);
+    CHECK(tile_blocks_move(s.map->t[10][18]));
+    s.u[0].x = 18 * FIX - 20; s.u[0].y = 10 * FIX + 20;
+    s.u[1].x = s.u[0].x - 30; s.u[1].y = s.u[0].y + 30;
+    Sim t = s; sim_step(&t);
+    for (int i = 0; i < 2; i++)
+        CHECK(!cuts_corner(s.map, TILE_OF(s.u[i].x), TILE_OF(s.u[i].y),
+                           TILE_OF(t.u[i].x), TILE_OF(t.u[i].y)));
+}
+
+/* The checksum sees cooldowns and arrows in flight, but not which slot an
+ * arrow happens to sit in. */
+static void test_checksum_covers_state(void)
+{
+    Army a = { .n = 1, .p = { { U_TRIANGLE, 2, 1 } } };
+    Sim s; sim_init(&s, 0, &a, &a);
+    uint32_t base = sim_checksum(&s);
+
+    Sim t = s; t.u[0].cd = 5;
+    CHECK(sim_checksum(&t) != base);
+
+    Proj arrow = { .x = 5 * FIX, .y = FIX, .vx = 68, .dmg = 9, .life = 10, .alive = 1 };
+    t = s; t.pr[0] = arrow;
+    uint32_t one = sim_checksum(&t);
+    CHECK(one != base);
+    t.pr[0].alive = 0; t.pr[7] = arrow;
+    CHECK(sim_checksum(&t) == one);
+    t.pr[7].life--;
+    CHECK(sim_checksum(&t) != one);
+}
+
+/* A code from another build must be refused by name, not misread. These are
+ * a legal two-unit army on each map, from before the version field existed
+ * and from version 1. */
+static void test_old_code_refused(void)
+{
+    static const char *OLD[] = { "040MGBGH", "240MGBGK", "440MGBGN",
+                                 "810542MC", "8H0542MW", "910542MD" };
+    for (size_t i = 0; i < sizeof OLD / sizeof OLD[0]; i++) {
+        int mid; Army a;
+        const char *err = army_import(OLD[i], &mid, &a);
+        CHECK(err && strstr(err, "older version"));
+    }
+}
+
+/* fire() relies on this; the assert in sim_init vanishes under -DNDEBUG, this does not. */
+static void test_arrows_fit(void)
+{
+    CHECK(sim_max_arrows() <= MAX_PROJ);
+}
+
+/* An archer only shoots when its arrow would reach a target that stands still,
+ * so that arrow must never end in terrain. The target stands on water, where
+ * no path leads, so it never moves; the archer tries every tile within its range. */
+static void test_approved_shots_land(void)
+{
+    Army archer = { .n = 1, .p = { { U_TRIANGLE, 0, 0 } } };
+    Army target = { .n = 1, .p = { { U_CIRCLE, 0, 0 } } };
+    const UnitDef *d = &UNIT_DEFS[U_TRIANGLE];
+    int shots = 0;
+    for (int map = 0; map < NUM_MAPS; map++) {
+        const Map *m = map_get(map);
+        for (int ty = 0; ty < MAP_H; ty++) for (int tx = 0; tx < MAP_W; tx++) {
+            if (m->t[ty][tx] != T_WATER) continue;
+            for (int y = 0; y < MAP_H; y++) for (int x = 0; x < MAP_W; x++) {
+                int dx = (x - tx) * FIX, dy = (y - ty) * FIX;
+                if (tile_blocks_move(m->t[y][x]) || dx * dx + dy * dy > d->range * d->range) continue;
+                Sim s; sim_init(&s, map, &archer, &target);
+                s.u[0].x = TILE_CENTER(x);  s.u[0].y = TILE_CENTER(y);
+                s.u[1].x = TILE_CENTER(tx); s.u[1].y = TILE_CENTER(ty);
+                sim_step(&s);
+                if (s.u[0].cd != d->cooldown) continue;          /* no shot: no line of sight */
+                shots++;
+                for (int t = 0; t < 100 && s.pr[0].alive; t++) { s.u[0].cd = 1000; sim_step(&s); }
+                if (!CHECK(s.u[1].hp == UNIT_DEFS[U_CIRCLE].hp - d->dmg))
+                    printf("map %d: shot from tile %d,%d at %d,%d missed\n", map, x, y, tx, ty);
+            }
+        }
+    }
+    CHECK(shots > 0);
+}
+
+/* any army the code layout can hold, legal or not */
+static Army raw_army(void)
+{
+    Army a = { .n = (int)(rng_next(&rng) % (MAX_PLACED + 1)) };
+    for (int k = 0; k < a.n; k++)
+        a.p[k] = (Placement){ (uint8_t)(rng_next(&rng) % U_TYPES),
+                              (uint8_t)(rng_next(&rng) % HALF_W), (uint8_t)(rng_next(&rng) % MAP_H) };
+    return a;
+}
+
+/* Imports h after setting its checksum symbol (the last of len) to the one
+ * that fits, so the decoder always gets past the checksum. */
+static const char *import_with_fitting_checksum(char *h, int len, int *mid, Army *out)
+{
+    for (int c = 0; c < 32; c++) {
+        h[len - 1] = CODE_ALPHABET[c];
+        const char *err = army_import(h, mid, out);
+        if (!err || !strstr(err, "checksum")) return err;
+    }
+    CHECK(!"some checksum symbol fits");
+    return "no checksum symbol fits";
+}
+
+/* A code is accepted exactly when its army is legal, and an accepted code
+ * re-encodes to itself. Random text almost never passes the checksum, so the
+ * inputs are codes of armies (legal ones and raw, mostly illegal ones), then
+ * the same code with one symbol changed and a checksum that fits again. */
+static void test_decoder_handles_any_code(void)
+{
+    int accepted = 0;
+    for (int i = 0; i < 20000; i++) {
+        int map = (int)(rng_next(&rng) % NUM_MAPS);
+        Army a = i % 2 ? army_random(map_get(map), &rng) : raw_army();
+        char h[CODE_BUF]; int mid; Army out;
+        int len = army_encode(&a, map, h, sizeof h);
+        if (!CHECK(len > 0)) return;
+        const char *err = army_import(h, &mid, &out);
+        CHECK(!err == !army_validate(map_get(map), &a));
+        if (!err) CHECK(mid == map && same_army(out, a));
+
+        h[rng_next(&rng) % (uint32_t)(len - 1)] = CODE_ALPHABET[rng_next(&rng) % 32];
+        if (import_with_fitting_checksum(h, len, &mid, &out)) continue;
+        char back[CODE_BUF];
+        CHECK(army_encode(&out, mid, back, sizeof back) == len && !strcmp(back, h));
+        accepted++;
+    }
+    CHECK(accepted > 0);
+}
+
+int main(void)
+{
+    int longest = 0, wins[OUTCOME_COUNT] = { 0 };
+    test_maps_symmetric();
+    for (int map = 0; map < NUM_MAPS; map++)
+        for (int iter = 0; iter < 40; iter++) test_code_swap(map, &longest, wins);
+    test_import_needs_same_map();
+    test_import_validates();
+    test_canonical_order();
+    test_mirror_match();
+    test_verdicts();
+    test_checksum_covers_state();
+    test_sides_mirror_exactly();
+    test_unit_order_irrelevant();
+    test_no_corner_cutting();
+    test_start_needs_both_armies();
+    test_old_code_refused();
+    test_arrows_fit();
+    test_approved_shots_land();
+    test_decoder_handles_any_code();
+    printf("longest code: %d chars | red wins %d, blue wins %d, draws %d\n",
+           longest, wins[OUTCOME_RED_WINS], wins[OUTCOME_BLUE_WINS], wins[OUTCOME_DRAW]);
+    puts(fail ? "SOME TESTS FAILED" : "all tests passed");
+    return fail;
+}

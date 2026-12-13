@@ -25,7 +25,7 @@ Menu: click a button (SINGLEPLAYER is greyed out until it exists);
 MULTIPLAYER goes to placement, SETTINGS has video, interface and gameplay pages (sound is greyed
 out; click a setting to change it, saved in shapewar.cfg next to the game), INFO shows the project
 link (click it to open). ESC goes back; on the main menu it asks to quit: ENTER quits, ESC cancels.
-Placement: 1/2/3 pick shape - LMB place - RMB remove - C clear -
+Placement: 1-4 pick shape - LMB place - RMB remove - C clear -
 M next map - R random opponent - H type opponent's code by hand (ENTER loads) - Ctrl+C copy yours - Ctrl+V paste theirs -
 SPACE fight - ESC menu.
 Fight: SPACE pause - UP/DOWN speed - R restart - ESC back.
@@ -35,9 +35,10 @@ Fight: SPACE pause - UP/DOWN speed - R restart - ESC back.
     src/world.[ch]     the static rules: unit stats, maps, armies, and the one
                        definition of a legal army (army_validate)
     src/sim.[ch]       deterministic integer-only battle sim (no libs, no floats)
-    src/armycode.[ch]  army <-> base32 text code (11 bits/unit + 11-bit header with
-                       version, map and count + 1 checksum char); a code from another
-                       version is refused by name. army_import() decodes AND validates
+    src/armycode.[ch]  army <-> base32 text code (version, map, a count per unit type,
+                       then each unit as the gap since the previous one of its type, so a
+                       front line costs ~1 bit a unit; + 1 checksum char); a code from
+                       another version is refused by name. army_import() decodes AND validates
     src/lobby.[ch]     pre-fight rules: map, your army and its code, the opponent,
                        who plays red, and what the outcome means for you (lobby_verdict)
     src/settings.[ch]  player preferences and the file that keeps them
@@ -61,8 +62,10 @@ dropped), then send your code. Before you place anything, loading a code just mo
 its map, so `./shapewar <code>` works from any map.
 
 Terrain: water blocks walking, forest blocks arrows, building blocks both.
-Shapes: Circle (cost 1, melee), Triangle (2, ranged, arrows hit the first enemy in their path),
-Square (3, slow heavy melee). Budget 24. Stats live in the UnitDef table in world.c.
+Shapes: Circle (cost 1, melee), Triangle (2, ranged, 8 tiles, arrows hit the first enemy in their path),
+Square (3, slow tanky pikeman: its long reach strikes first), Dart (4, fast cavalry: rides for
+the nearest archer while any is left). Budget 24 in multiplayer (the match sets it, see Rules in
+world.h; codes don't carry it). Stats live in the UnitDef table in world.c.
 
 ## Path to 3D
 

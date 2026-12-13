@@ -26,6 +26,9 @@ static Sim run(Sim s)
 
 static int same_army(Army a, Army b) { return army_cmp(&a, &b) == 0; }
 
+static Rules multiplayer(int map) { return (Rules){ map, MULTIPLAYER_BUDGET }; }
+static Rules any_budget(int map)  { return (Rules){ map, NO_BUDGET }; }
+
 /* Armies are written for the left half and mirrored for blue, so every map
  * must be mirror-symmetric or one side would get a different battlefield. */
 static void test_maps_symmetric(void)
@@ -41,18 +44,19 @@ static void test_maps_symmetric(void)
  * identical fight and agree on who won. */
 static void test_code_swap(int map, int *longest, int wins[OUTCOME_COUNT])
 {
+    Rules r = multiplayer(map);
     Lobby a, b;
-    lobby_init(&a, map); lobby_init(&b, map);
-    a.mine = army_random(map_get(map), &rng);
-    b.mine = army_random(map_get(map), &rng);
-    CHECK(!army_validate(map_get(map), &a.mine) && !army_validate(map_get(map), &b.mine));
+    lobby_init(&a, r); lobby_init(&b, r);
+    a.mine = army_random(&r, &rng);
+    b.mine = army_random(&r, &rng);
+    CHECK(!army_validate(&r, &a.mine) && !army_validate(&r, &b.mine));
 
     char ha[CODE_BUF], hb[CODE_BUF];
     CHECK(lobby_code(&a, ha) > 0 && lobby_code(&b, hb) > 0);
     if ((int)strlen(ha) > *longest) *longest = (int)strlen(ha);
 
-    CHECK(lobby_import(&a, hb) == NULL && a.mapid == map && same_army(a.opp, b.mine));
-    CHECK(lobby_import(&b, ha) == NULL && b.mapid == map && same_army(b.opp, a.mine));
+    CHECK(lobby_import(&a, hb) == NULL && a.rules.mapid == map && same_army(a.opp, b.mine));
+    CHECK(lobby_import(&b, ha) == NULL && b.rules.mapid == map && same_army(b.opp, a.mine));
     char back[CODE_BUF];
     CHECK(lobby_opp_code(&a, back) > 0 && !strcmp(back, hb));   /* their code round-trips */
 
@@ -87,25 +91,25 @@ static void test_import_needs_same_map(void)
 {
     for (int i = 0; i < 40; i++) {
         Lobby a, b;
-        lobby_init(&a, 2); lobby_init(&b, 0);
-        a.mine = army_random(map_get(2), &rng);
-        b.mine = army_random(map_get(0), &rng);
+        lobby_init(&a, multiplayer(2)); lobby_init(&b, multiplayer(0));
+        a.mine = army_random(&a.rules, &rng);
+        b.mine = army_random(&b.rules, &rng);
         lobby_random_opponent(&b, &rng);
         char ha[CODE_BUF];
         CHECK(lobby_code(&a, ha) > 0);
 
         Lobby before = b;
         CHECK(lobby_import(&b, ha) != NULL);
-        CHECK(b.mapid == 0 && same_army(b.mine, before.mine) && same_army(b.opp, before.opp));
+        CHECK(b.rules.mapid == 0 && same_army(b.mine, before.mine) && same_army(b.opp, before.opp));
 
-        Lobby empty; lobby_init(&empty, 0);
+        Lobby empty; lobby_init(&empty, multiplayer(0));
         char none[CODE_BUF];
         CHECK(lobby_code(&empty, none) == 0);               /* no units: no code */
-        CHECK(lobby_import(&empty, ha) == NULL && empty.mapid == 2 && same_army(empty.opp, a.mine));
+        CHECK(lobby_import(&empty, ha) == NULL && empty.rules.mapid == 2 && same_army(empty.opp, a.mine));
 
         int n = b.mine.n, dropped = lobby_set_map(&b, 2);
-        CHECK(b.mapid == 2 && b.opp.n == 0 && dropped == n - b.mine.n);
-        CHECK(b.mine.n == 0 || !army_validate(map_get(2), &b.mine));
+        CHECK(b.rules.mapid == 2 && b.opp.n == 0 && dropped == n - b.mine.n);
+        CHECK(b.mine.n == 0 || !army_validate(&b.rules, &b.mine));
         CHECK(lobby_import(&b, ha) == NULL && same_army(b.opp, a.mine));
     }
 }
@@ -115,8 +119,8 @@ static void test_import_needs_same_map(void)
 static void test_mirror_match(void)
 {
     Lobby a, b;
-    lobby_init(&a, 1); lobby_init(&b, 1);
-    a.mine = b.mine = army_random(map_get(1), &rng);
+    lobby_init(&a, multiplayer(1)); lobby_init(&b, multiplayer(1));
+    a.mine = b.mine = army_random(&a.rules, &rng);
     char h[CODE_BUF];
     CHECK(army_encode(&a.mine, 1, h, sizeof h) > 0);
     CHECK(lobby_import(&a, h) == NULL);
@@ -168,7 +172,8 @@ static void test_sides_mirror_exactly(void)
 {
     for (int map = 0; map < NUM_MAPS; map++)
         for (int i = 0; i < 60; i++) {
-            Army a = army_random(map_get(map), &rng);
+            Rules r = any_budget(map);
+            Army a = army_random(&r, &rng);
             Sim s; sim_init(&s, map, &a, &a);
             int ok = mirrored(&s);
             while (ok && s.outcome == OUTCOME_RUNNING) { sim_step(&s); ok = mirrored(&s); }
@@ -181,42 +186,60 @@ static void test_sides_mirror_exactly(void)
 static void test_start_needs_both_armies(void)
 {
     Lobby l; Sim s; Seat seat;
-    lobby_init(&l, 0);
+    lobby_init(&l, multiplayer(0));
     CHECK(lobby_start(&l, &s, &seat) != NULL);            /* nothing at all */
     lobby_random_opponent(&l, &rng);
     CHECK(lobby_start(&l, &s, &seat) != NULL);            /* no army of yours */
-    l.mine = army_random(map_get(l.mapid), &rng);
+    l.mine = army_random(&l.rules, &rng);
     CHECK(lobby_start(&l, &s, &seat) == NULL);
 }
 
-/* A code that decodes fine but breaks the rules must not get in. */
+/* An army that breaks the rules of the map has no code. The budget belongs to
+ * the match, not the code: an army over one budget gets in under a bigger one. */
 static void test_import_validates(void)
 {
-    Army a = { .n = 1, .p = { { U_CIRCLE, 9, 10 } } };   /* the pond on Meadow */
+    Army pond = { .n = 1, .p = { { U_CIRCLE, 9, 10 } } };   /* the pond on Meadow */
     CHECK(tile_blocks_move(map_get(0)->t[10][9]));
     char h[CODE_BUF]; int mid; Army out;
-    CHECK(army_encode(&a, 0, h, sizeof h) > 0);
-    CHECK(army_import(h, &mid, &out) != NULL);
+    CHECK(army_encode(&pond, 0, h, sizeof h) == 0);
+
+    Army squares = { .n = 9 };                               /* 9 * 3 = 27 points */
+    for (int i = 0; i < squares.n; i++) squares.p[i] = (Placement){ U_SQUARE, 0, (uint8_t)i };
+    CHECK(army_cost(&squares) > MULTIPLAYER_BUDGET);
+    CHECK(army_encode(&squares, 0, h, sizeof h) > 0);
+    CHECK(army_import(h, MULTIPLAYER_BUDGET, &mid, &out) != NULL);
+    CHECK(army_import(h, NO_BUDGET, &mid, &out) == NULL && same_army(out, squares));
+}
+
+/* A line along a column, the usual front line, costs about a bit a unit:
+ * 24 circles down the back edge used to be a 56-character code. */
+static void test_column_code_is_short(void)
+{
+    Army col = { .n = MAP_H };
+    for (int y = 0; y < MAP_H; y++) col.p[y] = (Placement){ U_CIRCLE, 0, (uint8_t)y };
+    for (int map = 0; map < NUM_MAPS; map++) {
+        char h[CODE_BUF];
+        CHECK(army_encode(&col, map, h, sizeof h) == 13);
+    }
 }
 
 /* An army is always in canonical order, so it has exactly one code: placing
- * and removing keep the order, and a code listing units out of order is
- * refused even though it describes a legal army. */
+ * and removing keep the order, and an army listed out of order has no code
+ * even though its units are placed legally. */
 static void test_canonical_order(void)
 {
-    Lobby l; lobby_init(&l, 0);
+    Lobby l; lobby_init(&l, multiplayer(0));
     CHECK(lobby_place(&l, (Placement){ U_CIRCLE, 5, 7 }));
     CHECK(lobby_place(&l, (Placement){ U_SQUARE, 2, 7 }));
     CHECK(lobby_place(&l, (Placement){ U_TRIANGLE, 9, 1 }));
     CHECK(!lobby_place(&l, (Placement){ U_CIRCLE, 2, 7 }));     /* tile taken */
-    CHECK(!army_validate(map_get(0), &l.mine));
+    CHECK(!army_validate(&l.rules, &l.mine));
     lobby_remove_at(&l, 2, 7);
-    CHECK(l.mine.n == 2 && !army_validate(map_get(0), &l.mine));
+    CHECK(l.mine.n == 2 && !army_validate(&l.rules, &l.mine));
 
     Army back = { .n = 2, .p = { l.mine.p[1], l.mine.p[0] } };
-    char h[CODE_BUF]; int mid; Army out;
-    CHECK(army_encode(&back, 0, h, sizeof h) > 0);
-    CHECK(army_import(h, &mid, &out) != NULL);
+    char h[CODE_BUF];
+    CHECK(army_encode(&back, 0, h, sizeof h) == 0);
 }
 
 /* Is every unit of x matched by an identical unit of y? (nu equal) */
@@ -257,7 +280,8 @@ static void test_unit_order_irrelevant(void)
 {
     for (int map = 0; map < NUM_MAPS; map++)
         for (int i = 0; i < 15; i++) {
-            Army a = army_random(map_get(map), &rng), b = army_random(map_get(map), &rng);
+            Rules r = any_budget(map);
+            Army a = army_random(&r, &rng), b = army_random(&r, &rng);
             Sim s; sim_init(&s, map, &a, &b);
             CHECK(order_free(s, a.n, MAX_TICKS));
         }
@@ -285,6 +309,47 @@ static void test_unit_order_irrelevant(void)
     CHECK(order_free(s, 1, 1));
     Sim t = s; sim_step(&t);
     CHECK(!t.pr[0].alive && !t.pr[1].alive && t.u[1].hp == 60 && t.u[2].hp == 50 - 2 * 9);
+}
+
+/* A sword and a pike walk at each other down an open row of Meadow: the
+ * pike's reach lands the first hit. */
+static void test_pike_outreaches_sword(void)
+{
+    Army sword = { .n = 1, .p = { { U_CIRCLE, 10, 1 } } };
+    Army pike  = { .n = 1, .p = { { U_SQUARE, 10, 1 } } };
+    Sim s; sim_init(&s, 0, &sword, &pike);
+    const int full_sword = s.u[0].hp, full_pike = s.u[1].hp;
+    while (s.outcome == OUTCOME_RUNNING && s.u[0].hp == full_sword && s.u[1].hp == full_pike) sim_step(&s);
+    CHECK(s.u[0].hp < full_sword && s.u[1].hp == full_pike);
+}
+
+/* Cavalry rides past the sword that starts nearer for the archer; with no
+ * archer left it turns on the sword. Meadow, rows 1 and 20 are open. */
+static void test_cavalry_hunts_archers(void)
+{
+    Army rider = { .n = 1, .p = { { U_DART, 10, 1 } } };
+    Army foes  = { .n = 2, .p = { { U_CIRCLE, 10, 1 }, { U_TRIANGLE, 10, 20 } } };
+    Sim s; sim_init(&s, 0, &rider, &foes);
+    const int full_sword = s.u[1].hp;
+    while (s.outcome == OUTCOME_RUNNING && s.u[2].alive) sim_step(&s);
+    CHECK(s.u[0].alive && s.u[1].hp == full_sword);
+    s = run(s);
+    CHECK(s.outcome == OUTCOME_RED_WINS);
+}
+
+/* An archer no path leads to (walled inside Meadow's building, map tile 20,11)
+ * does not freeze the cavalry: it marches on the nearest foe instead. */
+static void test_cavalry_skips_unreachable_archers(void)
+{
+    Army rider = { .n = 1, .p = { { U_DART, 10, 1 } } };
+    Army foes  = { .n = 2, .p = { { U_CIRCLE, 10, 1 }, { U_TRIANGLE, 19, 11 } } };
+    Sim s; sim_init(&s, 0, &rider, &foes);
+    CHECK(TILE_OF(s.u[2].x) == 20 && TILE_OF(s.u[2].y) == 11);
+    for (int dy = -1; dy <= 1; dy++)
+        for (int dx = -1; dx <= 1; dx++) CHECK(tile_blocks_move(s.map->t[11 + dy][20 + dx]));
+    const int32_t start = s.u[0].x;
+    for (int t = 0; t < 10; t++) sim_step(&s);
+    CHECK(s.u[0].x > start);
 }
 
 /* Did tile (x0,y0) -> (x1,y1) go diagonally past a tile units can't walk on? */
@@ -333,15 +398,19 @@ static void test_checksum_covers_state(void)
 }
 
 /* A code from another build must be refused by name, not misread. These are
- * a legal two-unit army on each map, from before the version field existed
- * and from version 1. */
+ * a legal two-unit army on each map, from before the version field existed,
+ * from version 1, from version 2 (plus its full column of 24 circles) and
+ * from version 3. */
 static void test_old_code_refused(void)
 {
     static const char *OLD[] = { "040MGBGH", "240MGBGK", "440MGBGN",
-                                 "810542MC", "8H0542MW", "910542MD" };
+                                 "810542MC", "8H0542MW", "910542MD",
+                                 "G10542MM", "GH0542M4", "H10542MN",
+                                 "GC0002G2G1W180S0F08R502T1J0VGF0844C2B180N8B85Y341MGVGECE",
+                                 "R0202550C", "R2202550J", "R4202550R" };
     for (size_t i = 0; i < sizeof OLD / sizeof OLD[0]; i++) {
         int mid; Army a;
-        const char *err = army_import(OLD[i], &mid, &a);
+        const char *err = army_import(OLD[i], NO_BUDGET, &mid, &a);
         CHECK(err && strstr(err, "older version"));
     }
 }
@@ -399,29 +468,32 @@ static const char *import_with_fitting_checksum(char *h, int len, int *mid, Army
 {
     for (int c = 0; c < 32; c++) {
         h[len - 1] = CODE_ALPHABET[c];
-        const char *err = army_import(h, mid, out);
+        const char *err = army_import(h, NO_BUDGET, mid, out);
         if (!err || !strstr(err, "checksum")) return err;
     }
     CHECK(!"some checksum symbol fits");
     return "no checksum symbol fits";
 }
 
-/* A code is accepted exactly when its army is legal, and an accepted code
- * re-encodes to itself. Random text almost never passes the checksum, so the
- * inputs are codes of armies (legal ones and raw, mostly illegal ones), then
- * the same code with one symbol changed and a checksum that fits again. */
+/* Exactly the armies legal at any budget have a code, a code gets in exactly
+ * when its army fits the match's budget, and an accepted code re-encodes to
+ * itself. Random text almost never passes the checksum, so the inputs are
+ * codes of armies (legal ones and raw, mostly illegal ones), then the same
+ * code with one symbol changed and a checksum that fits again. */
 static void test_decoder_handles_any_code(void)
 {
     int accepted = 0;
     for (int i = 0; i < 20000; i++) {
         int map = (int)(rng_next(&rng) % NUM_MAPS);
-        Army a = i % 2 ? army_random(map_get(map), &rng) : raw_army();
+        Rules any = any_budget(map), mp = multiplayer(map);
+        Army a = i % 2 ? army_random(&any, &rng) : raw_army();
         char h[CODE_BUF]; int mid; Army out;
         int len = army_encode(&a, map, h, sizeof h);
-        if (!CHECK(len > 0)) return;
-        const char *err = army_import(h, &mid, &out);
-        CHECK(!err == !army_validate(map_get(map), &a));
-        if (!err) CHECK(mid == map && same_army(out, a));
+        CHECK(!len == !!army_validate(&any, &a));
+        if (!len) continue;
+        const char *err = army_import(h, MULTIPLAYER_BUDGET, &mid, &out);
+        CHECK(!err == !army_validate(&mp, &a));
+        CHECK(!army_import(h, NO_BUDGET, &mid, &out) && mid == map && same_army(out, a));
 
         h[rng_next(&rng) % (uint32_t)(len - 1)] = CODE_ALPHABET[rng_next(&rng) % 32];
         if (import_with_fitting_checksum(h, len, &mid, &out)) continue;
@@ -462,6 +534,7 @@ int main(void)
         for (int iter = 0; iter < 40; iter++) test_code_swap(map, &longest, wins);
     test_import_needs_same_map();
     test_import_validates();
+    test_column_code_is_short();
     test_canonical_order();
     test_mirror_match();
     test_verdicts();
@@ -469,6 +542,9 @@ int main(void)
     test_sides_mirror_exactly();
     test_unit_order_irrelevant();
     test_no_corner_cutting();
+    test_pike_outreaches_sword();
+    test_cavalry_hunts_archers();
+    test_cavalry_skips_unreachable_archers();
     test_start_needs_both_armies();
     test_old_code_refused();
     test_arrows_fit();

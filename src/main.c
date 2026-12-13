@@ -11,6 +11,7 @@
 #include "lobby.h"
 #include "settings.h"
 #include <assert.h>
+#include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
@@ -23,17 +24,24 @@
 #define WIN_H  (MAP_PY + HUD_H)
 #define MAX_SPEED_SHIFT (FIGHT_SPEED_COUNT - 1)   /* fight speed = 1 << shift */
 #define REPO_URL "github.com/colors1952/shapewar"
+#define TURN_PER_TICK 20.0f       /* degrees a unit is drawn turning per sim tick, at most */
 
 typedef enum {
     MODE_MENU, MODE_INFO, MODE_QUIT, MODE_SETTINGS, MODE_VIDEO, MODE_INTERFACE, MODE_GAMEPLAY,
     MODE_PLACE, MODE_TYPE_CODE, MODE_FIGHT, MODE_COUNT
 } Mode;
 
+typedef struct {                   /* where a unit is drawn facing; the sim has no facing */
+    float   angle;                 /* degrees, 0 = +x, screen y down */
+    int32_t x, y;                  /* where it stood when the angle was last updated */
+} Heading;
+
 typedef struct {                   /* MODE_FIGHT */
-    Sim   sim;
-    Seat  seat;
-    int   speed_shift, paused;
-    float acc;                     /* ticks owed to the sim */
+    Sim     sim;
+    Heading head[MAX_UNITS];       /* by unit index, like sim.u */
+    Seat    seat;
+    int     speed_shift, paused;
+    float   acc;                   /* ticks owed to the sim */
 } Fight;
 
 typedef struct {                   /* MODE_TYPE_CODE text field */
@@ -141,12 +149,44 @@ static const char *group4(const char *h, char *out, size_t cap)
     return out;
 }
 
+/* ---- headings: which way units are drawn facing ------------------------- *
+ * A unit faces the nearest foe within its reach, else the way it moved, and
+ * turns toward that at a capped rate so crowd shoves don't make it twitch. */
+
+static float angle_of(int64_t dx, int64_t dy) { return atan2f((float)dy, (float)dx) * RAD2DEG; }
+
+static void headings_init(Fight *f)
+{
+    for (int i = 0; i < f->sim.nu; i++) {
+        const Unit *u = &f->sim.u[i];
+        f->head[i] = (Heading){ u->team == TEAM_RED ? 0.0f : 180.0f, u->x, u->y };
+    }
+}
+
+/* after `ticks` sim steps */
+static void headings_update(Fight *f, int ticks)
+{
+    if (!ticks) return;
+    for (int i = 0; i < f->sim.nu; i++) {
+        const Unit *u = &f->sim.u[i];
+        Heading *h = &f->head[i];
+        if (!u->alive) continue;
+        float want = h->angle;
+        int foe = sim_foe_in_reach(&f->sim, u);
+        if (foe >= 0) want = angle_of(f->sim.u[foe].x - u->x, f->sim.u[foe].y - u->y);
+        else if (u->x != h->x || u->y != h->y) want = angle_of(u->x - h->x, u->y - h->y);
+        float turn = remainderf(want - h->angle, 360.0f), most = TURN_PER_TICK * ticks;
+        h->angle += turn > most ? most : turn < -most ? -most : turn;
+        h->x = u->x; h->y = u->y;
+    }
+}
+
 /* ---- actions ------------------------------------------------------------ */
 static int import_text(Game *g, const char *text)
 {
     const char *err = lobby_import(&g->lobby, text);
     if (err) { say(g, "Opponent's army code rejected: %s.", err); return 0; }
-    say(g, "Opponent loaded on map %s. Press SPACE to fight.", MAP_NAMES[g->lobby.mapid]);
+    say(g, "Opponent loaded on map %s. Press SPACE to fight.", MAP_NAMES[g->lobby.rules.mapid]);
     return 1;
 }
 
@@ -173,11 +213,12 @@ static void random_opponent(Game *g)
     say(g, "Random opponent created (%s)", h);
 }
 
-static void start_fight(Game *g)
+static void start_fight(Game *g, int speed_shift)
 {
-    Fight f = { .speed_shift = g->settings.v[SET_FIGHT_SPEED] };
+    Fight f = { .speed_shift = speed_shift };
     const char *err = lobby_start(&g->lobby, &f.sim, &f.seat);
     if (err) { say(g, "Can't fight yet: %s. (Ctrl+V or H loads an army code, R a random opponent.)", err); return; }
+    headings_init(&f);
     g->fight = f;
     g->mode = MODE_FIGHT;
 }
@@ -304,20 +345,33 @@ static void body_triangle(Vector2 c, float angle, Color col, Color edge)
 }
 static void body_square(Vector2 c, float angle, Color col, Color edge)
 {
-    (void)angle;
-    DrawRectangle((int)c.x - 10, (int)c.y - 10, 20, 20, col);
-    DrawRectangleLines((int)c.x - 10, (int)c.y - 10, 20, 20, edge);
+    DrawPoly(c, 4, 14, angle + 45, col);
+    DrawPolyLines(c, 4, 14, angle + 45, edge);
+}
+
+/* an arrowhead: a triangle with a smaller one notched out of its back.
+ * Outline in order tip, back corner, notch, other back corner. */
+static void body_dart(Vector2 c, float angle, Color col, Color edge)
+{
+    static const Vector2 OUTLINE[4] = { { 12, 0 }, { -9, -10 }, { -3, 0 }, { -9, 10 } };
+    float cs = cosf(angle * DEG2RAD), sn = sinf(angle * DEG2RAD);
+    Vector2 p[4];
+    for (int i = 0; i < 4; i++)
+        p[i] = (Vector2){ c.x + OUTLINE[i].x * cs - OUTLINE[i].y * sn, c.y + OUTLINE[i].x * sn + OUTLINE[i].y * cs };
+    DrawTriangle(p[0], p[1], p[2], col);           /* counter-clockwise on screen, as raylib needs */
+    DrawTriangle(p[0], p[2], p[3], col);
+    for (int i = 0; i < 4; i++) DrawLineV(p[i], p[(i + 1) % 4], edge);
 }
 
 static const DrawBody DRAW_BODY[] = {
     [U_CIRCLE] = body_circle, [U_TRIANGLE] = body_triangle, [U_SQUARE] = body_square,
+    [U_DART] = body_dart,
 };
 _Static_assert(sizeof DRAW_BODY / sizeof DRAW_BODY[0] == U_TYPES, "every unit type needs a DRAW_BODY entry");
 
-/* Bodies point along x * face (+1 / -1). */
-static void draw_shape(UnitType type, Color col, int face, float cx, float cy)
+static void draw_shape(UnitType type, Color col, float angle, float cx, float cy)
 {
-    DRAW_BODY[type]((Vector2){ cx, cy }, face > 0 ? 0.0f : 180.0f, col, (Color){ 15, 15, 20, 255 });
+    DRAW_BODY[type]((Vector2){ cx, cy }, angle, col, (Color){ 15, 15, 20, 255 });
 }
 
 static void draw_hp_bar(float cx, float cy, float hpfrac, HpBars shown)
@@ -329,29 +383,29 @@ static void draw_hp_bar(float cx, float cy, float hpfrac, HpBars shown)
 
 static void draw_tile_shape(UnitType type, int tx, int ty)
 {
-    draw_shape(type, MINE_C, facing(TEAM_RED), tx * TILE + TILE / 2.0f, ty * TILE + TILE / 2.0f);
+    draw_shape(type, MINE_C, 0, tx * TILE + TILE / 2.0f, ty * TILE + TILE / 2.0f);
 }
 
 /* the map, your army and the HUD: what both lobby modes show */
 static void draw_lobby(const Game *g)
 {
     const Lobby *l = &g->lobby;
-    draw_map(map_get(l->mapid));
+    draw_map(map_get(l->rules.mapid));
     /* you always place on the left half; shade the other one */
     DrawRectangle(HALF_W * TILE, 0, HALF_W * TILE, MAP_PY, (Color){ 0, 0, 0, 120 });
     DrawRectangle(MAP_PX / 2 - 1, 0, 2, MAP_PY, WHITE);
     for (int i = 0; i < l->mine.n; i++) draw_tile_shape(l->mine.p[i].type, l->mine.p[i].x, l->mine.p[i].y);
 
     int y = MAP_PY + 6;
-    DrawText(TextFormat("PLACEMENT  map: %s   budget: %d/%d", MAP_NAMES[l->mapid],
-             army_cost(&l->mine), BUDGET), 8, y, 18, RAYWHITE);
+    DrawText(TextFormat("PLACEMENT  map: %s   budget: %d/%d", MAP_NAMES[l->rules.mapid],
+             army_cost(&l->mine), l->rules.budget), 8, y, 18, RAYWHITE);
     if (l->opp.n)
         DrawText(TextFormat("opponent loaded: %d units", l->opp.n), MAP_PX - 190, y + 2, 14, NOTE_C);
     y += 24;
     for (UnitType t = 0; t < U_TYPES; t++) {
         const UnitDef *d = &UNIT_DEFS[t];
-        DrawText(TextFormat("[%d] %s cost %d  hp %d dmg %d %s", t + 1, d->name, d->cost, d->hp,
-                 d->dmg, d->proj_speed ? "ranged" : "melee"), 8 + t * (MAP_PX / U_TYPES), y, 14,
+        DrawText(TextFormat("[%d] %s %dpt %dhp %ddmg", t + 1, d->name, d->cost, d->hp, d->dmg),
+                 8 + t * (MAP_PX / U_TYPES), y, 14,
                  t == g->sel ? YELLOW : LIGHTGRAY);
     }
     y += 20;
@@ -417,7 +471,7 @@ static void draw_fight(const Game *g)
         const Unit *u = &s->u[i];
         if (!u->alive) continue;
         float cx = (float)u->x * TILE / FIX, cy = (float)u->y * TILE / FIX;
-        draw_shape(u->type, u->team == TEAM_RED ? RED_C : BLUE_C, facing(u->team), cx, cy);
+        draw_shape(u->type, u->team == TEAM_RED ? RED_C : BLUE_C, f->head[i].angle, cx, cy);
         draw_hp_bar(cx, cy, (float)u->hp / UNIT_DEFS[u->type].hp, g->settings.v[SET_HP_BARS]);
     }
     for (int i = 0; i < MAX_PROJ; i++) {
@@ -471,8 +525,8 @@ static void update_place(Game *g)
         if (IsKeyPressed(KEY_C)) { lobby_clear(l); say(g, "Cleared."); }
         if (IsKeyPressed(KEY_R)) random_opponent(g);
         if (IsKeyPressed(KEY_M)) {
-            int lost = lobby_set_map(l, (l->mapid + 1) % NUM_MAPS);
-            say(g, "Now on map %s.%s Trade army codes on this map.", MAP_NAMES[l->mapid],
+            int lost = lobby_set_map(l, (l->rules.mapid + 1) % NUM_MAPS);
+            say(g, "Now on map %s.%s Trade army codes on this map.", MAP_NAMES[l->rules.mapid],
                 lost ? TextFormat(" %d of your units did not fit.", lost) : "");
         }
         if (IsKeyPressed(KEY_H)) {
@@ -480,7 +534,10 @@ static void update_place(Game *g)
             while (GetCharPressed() > 0) {}                /* don't type the 'h' */
             return;
         }
-        if (IsKeyPressed(KEY_SPACE) || IsKeyPressed(KEY_ENTER)) { start_fight(g); return; }
+        if (IsKeyPressed(KEY_SPACE) || IsKeyPressed(KEY_ENTER)) {
+            start_fight(g, g->settings.v[SET_FIGHT_SPEED]);
+            return;
+        }
         if (IsKeyPressed(KEY_ESCAPE)) { g->mode = MODE_MENU; return; }
     }
 
@@ -512,16 +569,17 @@ static void update_type_code(Game *g)
 static void update_fight(Game *g)
 {
     if (IsKeyPressed(KEY_ESCAPE)) { g->mode = MODE_PLACE; return; }
-    if (IsKeyPressed(KEY_R)) { start_fight(g); return; }
+    if (IsKeyPressed(KEY_R)) { start_fight(g, g->fight.speed_shift); return; }
     Fight *f = &g->fight;
     if (IsKeyPressed(KEY_SPACE)) f->paused = !f->paused;
     if (IsKeyPressed(KEY_UP)   && f->speed_shift < MAX_SPEED_SHIFT) f->speed_shift++;
     if (IsKeyPressed(KEY_DOWN) && f->speed_shift > 0)               f->speed_shift--;
     if (f->paused) return;
     f->acc += GetFrameTime() * TICK_HZ * (1 << f->speed_shift);
-    int guard = 0;
-    while (f->acc >= 1.0f && guard++ < 200) { sim_step(&f->sim); f->acc -= 1.0f; }
+    int ticks = 0;
+    while (f->acc >= 1.0f && ticks < 200) { sim_step(&f->sim); f->acc -= 1.0f; ticks++; }
     if (f->acc >= 1.0f) f->acc = 0;                 /* too far behind: drop the backlog */
+    headings_update(f, ticks);
 }
 
 /* the modes that are not menus; main() checks that every mode is one or the other */
@@ -564,7 +622,7 @@ int main(int argc, char **argv)
     g.rng = (uint32_t)time(NULL);
     g.mode = MODE_MENU;
     g.sel = U_CIRCLE;
-    lobby_init(&g.lobby, 0);
+    lobby_init(&g.lobby, (Rules){ 0, MULTIPLAYER_BUDGET });
     say(&g, "Place shapes on your half, then trade army codes with a friend.");
     if (argc > 1 && import_text(&g, argv[1]))       /* ./shapewar <opponent code> */
         g.mode = MODE_PLACE;

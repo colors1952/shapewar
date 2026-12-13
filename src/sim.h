@@ -46,7 +46,9 @@ typedef struct {
     Proj     pr[MAX_PROJ];
     int      tick;
     Outcome  outcome;
-    uint16_t flow[2][MAP_H][MAP_W];   /* [team] = BFS distance to nearest enemy */
+    /* [team][goal]: BFS distance to the nearest foe that goal marches on;
+     * only goals some unit of the team has are kept up to date */
+    uint16_t flow[2][GOAL_COUNT][MAP_H][MAP_W];
 } Sim;
 
 /* Both armies valid (so canonical) and in their own frames; use army_cmp to
@@ -54,8 +56,12 @@ typedef struct {
 void     sim_init(Sim *s, int mapid, const Army *red, const Army *blue);
 void     sim_step(Sim *s);
 uint32_t sim_checksum(const Sim *s);   /* all fight state: compare two machines */
-/* The most arrows two legal armies can have in flight at once: every archer
- * they can field, each with every arrow it fires within one arrow lifetime.
+/* The index of the foe u (one of s->u) attacks when its cooldown allows: the
+ * nearest within its reach, for an archer one its arrow lands on. -1 if none. */
+int      sim_foe_in_reach(const Sim *s, const Unit *u);
+/* The most arrows two armies can have in flight at once, whatever their
+ * budget: MAX_PLACED archers each, each with every arrow it fires within one
+ * arrow lifetime.
  * Must be <= MAX_PROJ; tune MAX_PROJ if new unit stats push it past. */
 int      sim_max_arrows(void);
 

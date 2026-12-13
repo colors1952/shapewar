@@ -9,12 +9,12 @@
 #include "armycode.h"
 
 typedef struct {
-    int  mapid;     /* the map itself is map_get(mapid) */
-    Army mine;      /* in your own frame: always drawn on the left half */
-    Army opp;       /* opp.n == 0: no opponent loaded */
+    Rules rules;    /* the map itself is map_get(rules.mapid) */
+    Army  mine;     /* in your own frame: always drawn on the left half */
+    Army  opp;      /* opp.n == 0: no opponent loaded */
 } Lobby;
 
-void lobby_init(Lobby *l, int mapid);
+void lobby_init(Lobby *l, Rules rules);
 /* Switch map: keeps your units that still fit, drops the opponent (their army
  * was for the old map). Returns how many of your units were dropped. */
 int  lobby_set_map(Lobby *l, int mapid);

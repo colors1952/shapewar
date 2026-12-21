@@ -25,7 +25,7 @@ Menu: click a button (SINGLEPLAYER is greyed out until it exists);
 MULTIPLAYER goes to placement, SETTINGS has video, interface and gameplay pages (sound is greyed
 out; click a setting to change it, saved in shapewar.cfg next to the game), INFO shows the project
 link (click it to open). ESC goes back; on the main menu it asks to quit: ENTER quits, ESC cancels.
-Placement: 1-4 pick shape - LMB place - RMB remove - C clear -
+Placement: 1-4 pick shape (4 again: darts flank or charge) - LMB place - RMB remove - C clear -
 M next map - R random opponent - H type opponent's code by hand (ENTER loads) - Ctrl+C copy yours - Ctrl+V paste theirs -
 SPACE fight - ESC menu.
 Fight: SPACE pause - UP/DOWN speed - R restart - ESC back.
@@ -35,16 +35,18 @@ Fight: SPACE pause - UP/DOWN speed - R restart - ESC back.
     src/world.[ch]     the static rules: unit stats, maps, armies, and the one
                        definition of a legal army (army_validate)
     src/sim.[ch]       deterministic integer-only battle sim (no libs, no floats)
-    src/armycode.[ch]  army <-> base32 text code (version, map, a count per unit type,
-                       then each unit as the gap since the previous one of its type, so a
-                       front line costs ~1 bit a unit; + 1 checksum char); a code from
-                       another version is refused by name. army_import() decodes AND validates
+    src/armycode.[ch]  army <-> base32 text code (version, then map, cost, unit counts and
+                       tiles arithmetic-coded, so lines, blocks and mirrored halves cost
+                       little; + 1 checksum char); a code from another version is refused
+                       by name.
+                       army_import() decodes AND validates
     src/lobby.[ch]     pre-fight rules: map, your army and its code, the opponent,
                        who plays red, and what the outcome means for you (lobby_verdict)
     src/settings.[ch]  player preferences and the file that keeps them
     src/rng.h          tiny deterministic RNG for random armies
     src/main.c         raylib 2D front end: menus, input -> Lobby actions, draws Lobby/Sim
-    src/test.c         headless tests, incl. a two-PC code swap
+    src/test.c         headless tests, incl. a two-PC code swap and the balance table
+                       (which unit type beats which, on every map)
 
 ## Rules in the prototype
 
@@ -63,8 +65,10 @@ its map, so `./shapewar <code>` works from any map.
 
 Terrain: water blocks walking, forest blocks arrows, building blocks both.
 Shapes: Circle (cost 1, melee), Triangle (2, ranged, 8 tiles, arrows hit the first enemy in their path),
-Square (3, slow tanky pikeman: its long reach strikes first), Dart (4, fast cavalry: rides for
-the nearest archer while any is left). Budget 24 in multiplayer (the match sets it, see Rules in
+Square (3, slow tanky pikeman: its long reach strikes first), Dart (4, fast cavalry). Each
+Dart flanks by default: it hunts Triangles, then Darts, Circles and Squares, curving around the
+others and fighting them only when they almost touch it. A Dart ordered to charge (drawn with a
+third spike at the back) attacks whatever is nearest. Budget 24 in multiplayer (the match sets it, see Rules in
 world.h; codes don't carry it). Stats live in the UnitDef table in world.c.
 
 ## Path to 3D

@@ -23,7 +23,7 @@ SYS_LIBS   := $(shell pkg-config --libs raylib 2>/dev/null)
 
 ifneq ($(SYS_LIBS),)
   GAME_CFLAGS = $(SYS_CFLAGS)
-  GAME_LIBS   = $(SYS_LIBS)
+  GAME_LIBS   = $(SYS_LIBS) -lm
   GAME_DEPS   =
 else
   GAME_CFLAGS = -I$(RAYLIB_DIR)/src

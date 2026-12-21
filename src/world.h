@@ -19,8 +19,8 @@
 #define FIX        (1 << FIX_SHIFT) /* sub-units per tile */
 #define TILE_OF(p)     ((int)((p) >> FIX_SHIFT))   /* sub-unit position -> tile */
 #define TILE_CENTER(t) ((t) * FIX + FIX / 2)        /* tile -> sub-unit centre  */
-#define MAX_PLACED 31               /* per army; must fit armycode.c's COUNT_BITS */
-#define MULTIPLAYER_BUDGET 24       /* points each player may spend in a multiplayer match */
+#define MAX_PLACED 31               /* per army */
+#define MULTIPLAYER_BUDGET 24       /* points each player may spend in a multiplayer match; new value: bump CODE_VERSION */
 #define NO_BUDGET  INT_MAX          /* armies of any cost */
 #define NUM_MAPS   4
 
@@ -29,9 +29,9 @@ typedef enum { T_GRASS = 0, T_WATER, T_FOREST, T_BUILDING } Tile;
  * building: blocks both. */
 
 typedef enum { U_CIRCLE = 0, U_TRIANGLE, U_SQUARE, U_DART, U_TYPES } UnitType;
-/* The foes a unit marches on: the nearest, or the nearest ranged one while
- * any is left (then the nearest). */
-typedef enum { GOAL_NEAREST = 0, GOAL_RANGED, GOAL_COUNT } Goal;
+/* The foes a unit marches on. GOAL_NEAREST: whichever is nearest. GOAL_FLANK:
+ * the first type in FLANK_ORDER the enemy still has, going around the others. */
+typedef enum { GOAL_NEAREST = 0, GOAL_FLANK, GOAL_COUNT } Goal;
 typedef enum { TEAM_RED = 0, TEAM_BLUE = 1 } Team;   /* red = left half, blue = right half */
 
 /* +1 / -1: the x direction a team advances in. Blue is red reflected in x, so
@@ -46,10 +46,11 @@ typedef struct {
     int range;        /* sub-units (melee = reach) */
     int proj_speed;   /* 0 = melee, otherwise sub-units per tick */
     int radius;       /* body size, sub-units */
-    Goal goal;
+    Goal goal;        /* its default; a player may order GOAL_NEAREST instead */
 } UnitDef;
 
 extern const UnitDef UNIT_DEFS[U_TYPES];
+extern const UnitType FLANK_ORDER[U_TYPES];
 
 /* ---- map ---------------------------------------------------------------- *
  * Every map is mirror-symmetric left/right (test.c checks this), so an army
@@ -76,7 +77,7 @@ int  map_step_ok(const Map *m, int x, int y, int dx, int dy);
  * An army is always in canonical order: strictly increasing cell (row, then
  * column). army_validate enforces it, army_add keeps it, so one army has
  * exactly one code and two armies compare without sorting. */
-typedef struct { uint8_t type, x, y; } Placement;
+typedef struct { uint8_t type, x, y, goal; } Placement;
 typedef struct { Placement p[MAX_PLACED]; int n; } Army;
 
 static inline int place_cell(Placement p) { return p.y * HALF_W + p.x; }

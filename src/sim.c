@@ -2,7 +2,7 @@
  * sim.c - the deterministic battle. Integer-only; see sim.h.
  * Static rules (unit stats, maps, army legality) live in world.c.
  *
- * One tick:  flow fields -> cooldowns -> plan every unit (reads only)
+ * One tick:  prey -> flow fields -> cooldowns -> plan every unit (reads only)
  *            -> apply attacks -> apply moves -> projectiles -> separation
  *            -> deaths and outcome.
  * Nothing a unit does this tick is visible to another unit's decisions until
@@ -19,8 +19,10 @@
 #include <string.h>
 
 #define INF16      0xFFFF
-#define FLOW_EVERY 4               /* recompute the distance fields every N ticks */
+#define FLOW_EVERY 4               /* recompute the flow fields every N ticks */
 #define HIT_SLOP   40              /* projectiles hit within body radius + this */
+#define CLOSE_FOE  (FIX * 9/10)    /* a flanking unit fights any foe this near */
+#define BERTH      3               /* tiles a flanking unit tries to keep from foes it passes */
 
 static const int DX[8] = { 1, -1, 0, 0, 1, 1, -1, -1 };
 static const int DY[8] = { 0, 0, 1, -1, 1, -1, 1, -1 };
@@ -98,12 +100,12 @@ static int is_foe(Team team, const Unit *e)
     return e->alive && e->team != team;
 }
 
-/* Is e one of the foes `goal` marches on? (is_foe says whether it is a foe) */
-static int is_quarry(Goal goal, const Unit *e)
+/* Is foe e one of those `goal` marches on? (is_foe says whether it is a foe) */
+static int is_quarry(const Sim *s, Goal goal, const Unit *e)
 {
     switch (goal) {
     case GOAL_NEAREST: return 1;
-    case GOAL_RANGED:  return UNIT_DEFS[e->type].proj_speed > 0;
+    case GOAL_FLANK:   return e->type == s->prey[!e->team];
     case GOAL_COUNT:   break;
     }
     assert(!"unknown goal");
@@ -116,6 +118,7 @@ static int is_quarry(Goal goal, const Unit *e)
 static int cmp_body(const Unit *a, const Unit *b)
 {
     if (a->type != b->type) return a->type - b->type;
+    if (a->goal != b->goal) return a->goal - b->goal;
     if (a->hp != b->hp)     return a->hp - b->hp;
     return a->cd - b->cd;
 }
@@ -159,6 +162,7 @@ void sim_init(Sim *s, int mapid, const Army *red, const Army *blue)
             const Placement *p = &src[t]->p[i];
             Unit *u = &s->u[s->nu++];
             u->type  = p->type;
+            u->goal  = p->goal;
             u->team  = (uint8_t)t;
             u->hp    = (int16_t)UNIT_DEFS[u->type].hp;
             u->x     = TILE_CENTER(t == TEAM_BLUE ? MIRROR_X(p->x) : p->x);  /* own frame -> map */
@@ -168,30 +172,55 @@ void sim_init(Sim *s, int mapid, const Army *red, const Army *blue)
 }
 
 /* ------------------------------------------------------------------------ *
- * Pathing: multi-source BFS from every tile holding a foe the goal marches on
- * gives each team a distance field per goal; units just walk downhill. Cheap,
- * handles water/buildings/bridges.
+ * Pathing: a multi-source search from every tile holding a foe the goal marches
+ * on gives each team a path cost field per goal; units just walk downhill.
+ * Cheap, handles water/buildings/bridges.
  * ------------------------------------------------------------------------ */
+/* What stepping onto each tile costs: 1, plus more the nearer it is to a foe
+ * the goal does not march on, so paths curve around those where there is room.
+ * GOAL_NEAREST marches on every foe, so there every tile costs 1. */
+static void tile_costs(const Sim *s, Team team, Goal goal, uint8_t cost[MAP_H][MAP_W])
+{
+    memset(cost, 1, MAP_H * MAP_W);
+    for (int i = 0; i < s->nu; i++) {
+        const Unit *u = &s->u[i];
+        if (!is_foe(team, u) || is_quarry(s, goal, u)) continue;
+        int tx = tile_x(u->x), ty = TILE_OF(u->y);
+        for (int dy = -BERTH; dy <= BERTH; dy++)
+            for (int dx = -BERTH; dx <= BERTH; dx++) {
+                int x = tx + dx, y = ty + dy, c = 2 + BERTH * BERTH - dx * dx - dy * dy;
+                if (x < 0 || y < 0 || x >= MAP_W || y >= MAP_H) continue;
+                if (c > cost[y][x]) cost[y][x] = (uint8_t)c;
+            }
+    }
+}
+
 static void compute_flow(Sim *s, Team team, Goal goal)
 {
     uint16_t (*d)[MAP_W] = s->flow[team][goal];
-    int16_t qx[MAP_W * MAP_H], qy[MAP_W * MAP_H];
-    int head = 0, tail = 0;
+    uint8_t cost[MAP_H][MAP_W], queued[MAP_H][MAP_W] = { { 0 } };
+    int16_t queue[MAP_W * MAP_H];      /* a ring: each tile is in it at most once */
+    int head = 0, n = 0;
+    tile_costs(s, team, goal, cost);
     memset(d, 0xFF, sizeof s->flow[team][goal]);
     for (int i = 0; i < s->nu; i++) {
         const Unit *u = &s->u[i];
-        if (!is_foe(team, u) || !is_quarry(goal, u)) continue;
+        if (!is_foe(team, u) || !is_quarry(s, goal, u)) continue;
         int tx = tile_x(u->x), ty = TILE_OF(u->y);
-        if (d[ty][tx] == INF16) { d[ty][tx] = 0; qx[tail] = (int16_t)tx; qy[tail++] = (int16_t)ty; }
+        if (d[ty][tx] == INF16) { d[ty][tx] = 0; queue[n++] = (int16_t)(ty * MAP_W + tx); }
     }
-    while (head < tail) {
-        int x = qx[head], y = qy[head++];
+    while (n) {
+        int x = queue[head] % MAP_W, y = queue[head] / MAP_W;
+        head = (head + 1) % (MAP_W * MAP_H); n--;
+        queued[y][x] = 0;
         for (int k = 0; k < 8; k++) {
             if (!step_ok(s, x, y, DX[k], DY[k])) continue;
-            int nx = x + DX[k], ny = y + DY[k];
-            if (d[ny][nx] != INF16) continue;
-            d[ny][nx] = (uint16_t)(d[y][x] + 1);
-            qx[tail] = (int16_t)nx; qy[tail++] = (int16_t)ny;
+            int nx = x + DX[k], ny = y + DY[k], nd = d[y][x] + cost[ny][nx];
+            if (d[ny][nx] <= nd) continue;
+            d[ny][nx] = (uint16_t)nd;
+            if (queued[ny][nx]) continue;     /* a cheaper way to a tile still waiting */
+            queued[ny][nx] = 1;
+            queue[(head + n++) % (MAP_W * MAP_H)] = (int16_t)(ny * MAP_W + nx);
         }
     }
 }
@@ -202,9 +231,22 @@ static void compute_flows(Sim *s, Team team)
 {
     int used[GOAL_COUNT] = { [GOAL_NEAREST] = 1 };
     for (int i = 0; i < s->nu; i++)
-        if (s->u[i].alive && s->u[i].team == team) used[UNIT_DEFS[s->u[i].type].goal] = 1;
+        if (s->u[i].alive && s->u[i].team == team) used[s->u[i].goal] = 1;
     for (Goal g = 0; g < GOAL_COUNT; g++)
         if (used[g]) compute_flow(s, team, g);
+}
+
+/* Sets s->prey[team] to the first type in FLANK_ORDER the enemy still has.
+ * Returns whether it changed. */
+static int update_prey(Sim *s, Team team)
+{
+    int has[U_TYPES] = { 0 }, k = 0;
+    for (int i = 0; i < s->nu; i++)
+        if (is_foe(team, &s->u[i])) has[s->u[i].type] = 1;
+    while (k < U_TYPES - 1 && !has[FLANK_ORDER[k]]) k++;
+    UnitType was = s->prey[team];
+    s->prey[team] = FLANK_ORDER[k];
+    return s->prey[team] != was;
 }
 
 /* The arrow u fires at tg, before its first tick of flight. */
@@ -268,7 +310,7 @@ static int find_foe(const Sim *s, const Unit *u, Goal goal, int64_t max_r2, int 
     int best = -1; int64_t bd = 0;
     for (int j = 0; j < s->nu; j++) {
         const Unit *e = &s->u[j];
-        if (!is_foe(u->team, e) || !is_quarry(goal, e)) continue;
+        if (!is_foe(u->team, e) || !is_quarry(s, goal, e)) continue;
         int64_t d2 = dist2(e->x - u->x, e->y - u->y);
         if (d2 > max_r2 || !prefer_foe(s, u->team, j, d2, best, bd)) continue;
         if (need_los && !shot_lands(s, u, e)) continue;
@@ -290,21 +332,25 @@ static void step_toward(const Sim *s, Plan *p, int32_t gx, int32_t gy, int speed
     if (move_ok(s, p->x, p->y, nx, ny)) { p->x = nx; p->y = ny; }
 }
 
+/* The goal u marches on now: its own while a path leads to a foe that fits
+ * it, else the nearest. */
+static Goal goal_of(const Sim *s, const Unit *u)
+{
+    int reachable = s->flow[u->team][u->goal][TILE_OF(u->y)][tile_x(u->x)] != INF16;
+    return reachable ? (Goal)u->goal : GOAL_NEAREST;
+}
+
 int sim_foe_in_reach(const Sim *s, const Unit *u)
 {
     const UnitDef *d = &UNIT_DEFS[u->type];
-    return find_foe(s, u, GOAL_NEAREST, (int64_t)d->range * d->range, d->proj_speed > 0);
-}
-
-/* The goal u marches on now: its own while a foe that fits it is alive and
- * reachable from tile (tx,ty), else the nearest. */
-static Goal goal_of(const Sim *s, const Unit *u, int tx, int ty)
-{
-    Goal g = UNIT_DEFS[u->type].goal;
-    if (s->flow[u->team][g][ty][tx] == INF16) return GOAL_NEAREST;
-    for (int j = 0; j < s->nu; j++)
-        if (is_foe(u->team, &s->u[j]) && is_quarry(g, &s->u[j])) return g;
-    return GOAL_NEAREST;
+    int64_t reach = d->range;
+    int need_los = d->proj_speed > 0;
+    if (goal_of(s, u) == GOAL_FLANK) {
+        int prey = find_foe(s, u, GOAL_FLANK, reach * reach, need_los);
+        if (prey >= 0) return prey;
+        reach = CLOSE_FOE;
+    }
+    return find_foe(s, u, GOAL_NEAREST, reach * reach, need_los);
 }
 
 static Plan plan_unit(const Sim *s, const Unit *u)
@@ -320,7 +366,7 @@ static Plan plan_unit(const Sim *s, const Unit *u)
 
     /* otherwise walk downhill on the flow field of the foes it marches on */
     int tx = tile_x(u->x), ty = TILE_OF(u->y);
-    Goal goal = goal_of(s, u, tx, ty);
+    Goal goal = goal_of(s, u);
     const uint16_t (*flow)[MAP_W] = s->flow[u->team][goal];
     uint16_t cur = flow[ty][tx];
     if (cur == INF16) return p;     /* enemy unreachable */
@@ -441,7 +487,9 @@ static Outcome resolve_deaths(Sim *s)
 void sim_step(Sim *s)
 {
     if (s->outcome != OUTCOME_RUNNING) return;
-    if (s->tick % FLOW_EVERY == 0)
+    int new_prey = 0;
+    for (Team t = TEAM_RED; t <= TEAM_BLUE; t++) new_prey |= update_prey(s, t);
+    if (new_prey || s->tick % FLOW_EVERY == 0)
         for (Team t = TEAM_RED; t <= TEAM_BLUE; t++) compute_flows(s, t);
 
     for (int i = 0; i < s->nu; i++)
@@ -461,10 +509,10 @@ void sim_step(Sim *s)
 static uint32_t fnv_mix(uint32_t h, int32_t v) { return (h ^ (uint32_t)v) * 16777619u; }
 
 /* FNV-1a over all state that changes during a fight, except the cached flow
- * fields (recomputed every FLOW_EVERY ticks); type, team and map are fixed by
- * sim_init. Arrows are summed rather than chained: which slot an arrow sits in
- * depends on firing order, not on the game state, so the slot must not change
- * the checksum. */
+ * fields (recomputed every FLOW_EVERY ticks) and prey (read off the units);
+ * type, team, goal and map are fixed by sim_init. Arrows are summed rather
+ * than chained: which slot an arrow sits in depends on firing order, not on the
+ * game state, so the slot must not change the checksum. */
 uint32_t sim_checksum(const Sim *s)
 {
     uint32_t h = 2166136261u, arrows = 0;

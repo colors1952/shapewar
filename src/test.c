@@ -29,6 +29,20 @@ static int same_army(Army a, Army b) { return army_cmp(&a, &b) == 0; }
 static Rules multiplayer(int map) { return (Rules){ map, MULTIPLAYER_BUDGET }; }
 static Rules any_budget(int map)  { return (Rules){ map, NO_BUDGET }; }
 
+/* a unit with its type's default order */
+static Placement unit_at(UnitType type, int x, int y)
+{
+    return (Placement){ (uint8_t)type, (uint8_t)x, (uint8_t)y, (uint8_t)UNIT_DEFS[type].goal };
+}
+
+/* n units of one type spread evenly down the back edge, open on every map */
+static Army column(UnitType type, int n)
+{
+    Army a = { .n = n };
+    for (int i = 0; i < n; i++) a.p[i] = unit_at(type, 0, i * MAP_H / n);
+    return a;
+}
+
 /* Armies are written for the left half and mirrored for blue, so every map
  * must be mirror-symmetric or one side would get a different battlefield. */
 static void test_maps_symmetric(void)
@@ -158,7 +172,7 @@ static int mirrored(const Sim *s)
         int found = 0;
         for (int j = 0; j < s->nu && !found; j++) {
             const Unit *b = &s->u[j];
-            found = b->team == TEAM_BLUE && b->type == r->type && b->x == MAP_W * FIX - r->x &&
+            found = b->team == TEAM_BLUE && b->type == r->type && b->goal == r->goal && b->x == MAP_W * FIX - r->x &&
                     b->y == r->y && b->hp == r->hp && b->cd == r->cd && b->alive == r->alive;
         }
         if (!found) return 0;
@@ -198,28 +212,27 @@ static void test_start_needs_both_armies(void)
  * the match, not the code: an army over one budget gets in under a bigger one. */
 static void test_import_validates(void)
 {
-    Army pond = { .n = 1, .p = { { U_CIRCLE, 9, 10 } } };   /* the pond on Meadow */
+    Army pond = { .n = 1, .p = { unit_at(U_CIRCLE, 9, 10) } };   /* the pond on Meadow */
     CHECK(tile_blocks_move(map_get(0)->t[10][9]));
     char h[CODE_BUF]; int mid; Army out;
     CHECK(army_encode(&pond, 0, h, sizeof h) == 0);
 
     Army squares = { .n = 9 };                               /* 9 * 3 = 27 points */
-    for (int i = 0; i < squares.n; i++) squares.p[i] = (Placement){ U_SQUARE, 0, (uint8_t)i };
+    for (int i = 0; i < squares.n; i++) squares.p[i] = unit_at(U_SQUARE, 0, i);
     CHECK(army_cost(&squares) > MULTIPLAYER_BUDGET);
     CHECK(army_encode(&squares, 0, h, sizeof h) > 0);
     CHECK(army_import(h, MULTIPLAYER_BUDGET, &mid, &out) != NULL);
     CHECK(army_import(h, NO_BUDGET, &mid, &out) == NULL && same_army(out, squares));
 }
 
-/* A line along a column, the usual front line, costs about a bit a unit:
+/* A line along a column, the usual front line, costs well under a bit a unit:
  * 24 circles down the back edge used to be a 56-character code. */
 static void test_column_code_is_short(void)
 {
-    Army col = { .n = MAP_H };
-    for (int y = 0; y < MAP_H; y++) col.p[y] = (Placement){ U_CIRCLE, 0, (uint8_t)y };
+    Army col = column(U_CIRCLE, MAP_H);
     for (int map = 0; map < NUM_MAPS; map++) {
         char h[CODE_BUF];
-        CHECK(army_encode(&col, map, h, sizeof h) == 13);
+        CHECK(army_encode(&col, map, h, sizeof h) == 7);
     }
 }
 
@@ -229,10 +242,10 @@ static void test_column_code_is_short(void)
 static void test_canonical_order(void)
 {
     Lobby l; lobby_init(&l, multiplayer(0));
-    CHECK(lobby_place(&l, (Placement){ U_CIRCLE, 5, 7 }));
-    CHECK(lobby_place(&l, (Placement){ U_SQUARE, 2, 7 }));
-    CHECK(lobby_place(&l, (Placement){ U_TRIANGLE, 9, 1 }));
-    CHECK(!lobby_place(&l, (Placement){ U_CIRCLE, 2, 7 }));     /* tile taken */
+    CHECK(lobby_place(&l, unit_at(U_CIRCLE, 5, 7)));
+    CHECK(lobby_place(&l, unit_at(U_SQUARE, 2, 7)));
+    CHECK(lobby_place(&l, unit_at(U_TRIANGLE, 9, 1)));
+    CHECK(!lobby_place(&l, unit_at(U_CIRCLE, 2, 7)));     /* tile taken */
     CHECK(!army_validate(&l.rules, &l.mine));
     lobby_remove_at(&l, 2, 7);
     CHECK(l.mine.n == 2 && !army_validate(&l.rules, &l.mine));
@@ -287,14 +300,14 @@ static void test_unit_order_irrelevant(void)
         }
 
     /* a circle with two foes equally far away in its row (Meadow row 1 is open) */
-    Army one = { .n = 1, .p = { { U_CIRCLE, 10, 1 } } };
-    Army two = { .n = 2, .p = { { U_CIRCLE, 0, 1 }, { U_SQUARE, 1, 1 } } };
+    Army one = { .n = 1, .p = { unit_at(U_CIRCLE, 10, 1) } };
+    Army two = { .n = 2, .p = { unit_at(U_CIRCLE, 0, 1), unit_at(U_SQUARE, 1, 1) } };
     Sim s; sim_init(&s, 0, &one, &two);
     s.u[1].x = s.u[0].x - 200; s.u[2].x = s.u[0].x + 200;
     CHECK(order_free(s, 1, 1));
 
     /* two teammates on the very same spot (same type: they move alike) */
-    Army pair = { .n = 2, .p = { { U_CIRCLE, 0, 1 }, { U_CIRCLE, 1, 1 } } };
+    Army pair = { .n = 2, .p = { unit_at(U_CIRCLE, 0, 1), unit_at(U_CIRCLE, 1, 1) } };
     sim_init(&s, 0, &one, &pair);
     s.u[1].x = s.u[2].x = s.u[0].x + 2 * FIX;
     s.u[2].hp = 30;
@@ -315,8 +328,8 @@ static void test_unit_order_irrelevant(void)
  * pike's reach lands the first hit. */
 static void test_pike_outreaches_sword(void)
 {
-    Army sword = { .n = 1, .p = { { U_CIRCLE, 10, 1 } } };
-    Army pike  = { .n = 1, .p = { { U_SQUARE, 10, 1 } } };
+    Army sword = { .n = 1, .p = { unit_at(U_CIRCLE, 10, 1) } };
+    Army pike  = { .n = 1, .p = { unit_at(U_SQUARE, 10, 1) } };
     Sim s; sim_init(&s, 0, &sword, &pike);
     const int full_sword = s.u[0].hp, full_pike = s.u[1].hp;
     while (s.outcome == OUTCOME_RUNNING && s.u[0].hp == full_sword && s.u[1].hp == full_pike) sim_step(&s);
@@ -327,8 +340,8 @@ static void test_pike_outreaches_sword(void)
  * archer left it turns on the sword. Meadow, rows 1 and 20 are open. */
 static void test_cavalry_hunts_archers(void)
 {
-    Army rider = { .n = 1, .p = { { U_DART, 10, 1 } } };
-    Army foes  = { .n = 2, .p = { { U_CIRCLE, 10, 1 }, { U_TRIANGLE, 10, 20 } } };
+    Army rider = { .n = 1, .p = { unit_at(U_DART, 10, 1) } };
+    Army foes  = { .n = 2, .p = { unit_at(U_CIRCLE, 10, 1), unit_at(U_TRIANGLE, 10, 20) } };
     Sim s; sim_init(&s, 0, &rider, &foes);
     const int full_sword = s.u[1].hp;
     while (s.outcome == OUTCOME_RUNNING && s.u[2].alive) sim_step(&s);
@@ -341,8 +354,8 @@ static void test_cavalry_hunts_archers(void)
  * does not freeze the cavalry: it marches on the nearest foe instead. */
 static void test_cavalry_skips_unreachable_archers(void)
 {
-    Army rider = { .n = 1, .p = { { U_DART, 10, 1 } } };
-    Army foes  = { .n = 2, .p = { { U_CIRCLE, 10, 1 }, { U_TRIANGLE, 19, 11 } } };
+    Army rider = { .n = 1, .p = { unit_at(U_DART, 10, 1) } };
+    Army foes  = { .n = 2, .p = { unit_at(U_CIRCLE, 10, 1), unit_at(U_TRIANGLE, 19, 11) } };
     Sim s; sim_init(&s, 0, &rider, &foes);
     CHECK(TILE_OF(s.u[2].x) == 20 && TILE_OF(s.u[2].y) == 11);
     for (int dy = -1; dy <= 1; dy++)
@@ -350,6 +363,120 @@ static void test_cavalry_skips_unreachable_archers(void)
     const int32_t start = s.u[0].x;
     for (int t = 0; t < 10; t++) sim_step(&s);
     CHECK(s.u[0].x > start);
+}
+
+enum { PLAINS = 3 };   /* the map with nothing in the way */
+
+/* Flanking units hunt the types in FLANK_ORDER, moving on as each dies out. */
+static void test_flank_order(void)
+{
+    Army rider = { .n = 1, .p = { unit_at(U_DART, 0, 0) } };
+    Army foes = { .n = U_TYPES };
+    for (int t = 0; t < U_TYPES; t++) foes.p[t] = unit_at(t, 0, 2 + 5 * t);
+    Sim s; sim_init(&s, PLAINS, &rider, &foes);
+    for (int k = 0; k < U_TYPES; k++) {
+        sim_step(&s);
+        CHECK(s.prey[TEAM_RED] == FLANK_ORDER[k]);
+        for (int i = 1; i < s.nu; i++)
+            if (s.u[i].type == FLANK_ORDER[k]) s.u[i].alive = 0;
+    }
+}
+
+/* A pike stands between a dart and an archer in one row. Ordered to flank, the
+ * dart curves around the pike to the archer; ordered to charge, it meets the
+ * pike first. */
+static void test_dart_orders(void)
+{
+    for (Goal goal = 0; goal < GOAL_COUNT; goal++) {
+        Army rider = { .n = 1, .p = { unit_at(U_DART, 10, 12) } };
+        rider.p[0].goal = (uint8_t)goal;
+        Army foes = { .n = 2, .p = { unit_at(U_TRIANGLE, 6, 12), unit_at(U_SQUARE, 14, 12) } };
+        Sim s; sim_init(&s, PLAINS, &rider, &foes);
+        const Unit *dart = &s.u[0], *archer = &s.u[1], *pike = &s.u[2];
+        const int32_t row = dart->y;
+        const int full_archer = archer->hp, full_pike = pike->hp;
+        int strayed = 0;
+        while (s.outcome == OUTCOME_RUNNING && archer->hp == full_archer && pike->hp == full_pike) {
+            sim_step(&s);
+            if (dart->y < row - FIX || dart->y > row + FIX) strayed = 1;
+        }
+        int flanks = goal == GOAL_FLANK;
+        CHECK((archer->hp < full_archer) == flanks && (pike->hp < full_pike) == !flanks && strayed == flanks);
+    }
+}
+
+/* A flanking dart ignores a sword within its reach, unless it almost touches. */
+static void test_flanker_fights_close_foes(void)
+{
+    Army rider = { .n = 1, .p = { unit_at(U_DART, 10, 12) } };
+    Army foes = { .n = 2, .p = { unit_at(U_TRIANGLE, 0, 1), unit_at(U_CIRCLE, 9, 12) } };
+    Sim s; sim_init(&s, PLAINS, &rider, &foes);
+    sim_step(&s);
+    s.u[2].y = s.u[0].y;
+    s.u[2].x = s.u[0].x + FIX;
+    CHECK(sim_foe_in_reach(&s, &s.u[0]) == -1);
+    s.u[2].x = s.u[0].x + FIX * 9/10;
+    CHECK(sim_foe_in_reach(&s, &s.u[0]) == 2);
+    s.u[0].goal = GOAL_NEAREST;
+    s.u[2].x = s.u[0].x + FIX;
+    CHECK(sim_foe_in_reach(&s, &s.u[0]) == 2);
+}
+
+/* A dart's order is part of the army, so its code carries it; a unit whose
+ * type has no such order can't be given one. */
+static void test_code_carries_orders(void)
+{
+    Army flank = { .n = 1, .p = { unit_at(U_DART, 5, 5) } }, charge = flank;
+    charge.p[0].goal = GOAL_NEAREST;
+    CHECK(!same_army(flank, charge));
+    const Army *armies[] = { &flank, &charge };
+    for (int i = 0; i < 2; i++) {
+        char h[CODE_BUF]; int mid; Army out;
+        CHECK(army_encode(armies[i], PLAINS, h, sizeof h) > 0);
+        CHECK(!army_import(h, NO_BUDGET, &mid, &out) && same_army(out, *armies[i]));
+    }
+    Army sword = { .n = 1, .p = { unit_at(U_CIRCLE, 5, 5) } };
+    sword.p[0].goal = GOAL_FLANK;
+    CHECK(army_validate(&(Rules){ PLAINS, NO_BUDGET }, &sword) != NULL);
+}
+
+/* The balance the units are meant to have: who beats whom when both sides
+ * spend a full multiplayer budget on one type. */
+static const struct { UnitType winner, loser; } MATCHUPS[] = {
+    { U_SQUARE,   U_CIRCLE   },
+    { U_CIRCLE,   U_TRIANGLE },
+    { U_TRIANGLE, U_SQUARE   },
+    { U_DART,     U_TRIANGLE },
+    { U_SQUARE,   U_DART     },
+    { U_CIRCLE,   U_DART     },
+};
+#define NUM_MATCHUPS ((int)(sizeof MATCHUPS / sizeof MATCHUPS[0]))
+_Static_assert(NUM_MATCHUPS == U_TYPES * (U_TYPES - 1) / 2, "every pair of units needs a matchup");
+
+/* Prints the balance table (the units each side has left, intended winner
+ * first) and checks that the intended winner wins on every map. */
+static void test_matchups(void)
+{
+    printf("%-26s", "units left, winner-loser");
+    for (int map = 0; map < NUM_MAPS; map++) printf("%10s", MAP_NAMES[map]);
+    putchar('\n');
+    for (int i = 0; i < NUM_MATCHUPS; i++) {
+        const UnitDef *w = &UNIT_DEFS[MATCHUPS[i].winner], *l = &UNIT_DEFS[MATCHUPS[i].loser];
+        Army red  = column(MATCHUPS[i].winner, MULTIPLAYER_BUDGET / w->cost);
+        Army blue = column(MATCHUPS[i].loser,  MULTIPLAYER_BUDGET / l->cost);
+        printf("%2d %-8s > %2d %-8s ", red.n, w->name, blue.n, l->name);
+        int upsets = 0;
+        for (int map = 0; map < NUM_MAPS; map++) {
+            Sim s; sim_init(&s, map, &red, &blue);
+            s = run(s);
+            int left[2] = { 0 };
+            for (int k = 0; k < s.nu; k++) left[s.u[k].team] += s.u[k].alive;
+            printf("%7d-%-2d", left[TEAM_RED], left[TEAM_BLUE]);
+            upsets += s.outcome != OUTCOME_RED_WINS;
+        }
+        putchar('\n');
+        CHECK(upsets == 0);
+    }
 }
 
 /* Did tile (x0,y0) -> (x1,y1) go diagonally past a tile units can't walk on? */
@@ -364,8 +491,8 @@ static int cuts_corner(const Map *m, int x0, int y0, int x1, int y1)
  * so the push sends the upper one diagonally up-right, past that corner. */
 static void test_no_corner_cutting(void)
 {
-    Army red = { .n = 2, .p = { { U_SQUARE, 0, 1 }, { U_SQUARE, 1, 1 } } };
-    Army blue = { .n = 1, .p = { { U_CIRCLE, 0, 1 } } };
+    Army red = { .n = 2, .p = { unit_at(U_SQUARE, 0, 1), unit_at(U_SQUARE, 1, 1) } };
+    Army blue = { .n = 1, .p = { unit_at(U_CIRCLE, 0, 1) } };
     Sim s; sim_init(&s, 0, &red, &blue);
     CHECK(tile_blocks_move(s.map->t[10][18]));
     s.u[0].x = 18 * FIX - 20; s.u[0].y = 10 * FIX + 20;
@@ -380,7 +507,7 @@ static void test_no_corner_cutting(void)
  * arrow happens to sit in. */
 static void test_checksum_covers_state(void)
 {
-    Army a = { .n = 1, .p = { { U_TRIANGLE, 2, 1 } } };
+    Army a = { .n = 1, .p = { unit_at(U_TRIANGLE, 2, 1) } };
     Sim s; sim_init(&s, 0, &a, &a);
     uint32_t base = sim_checksum(&s);
 
@@ -399,15 +526,17 @@ static void test_checksum_covers_state(void)
 
 /* A code from another build must be refused by name, not misread. These are
  * a legal two-unit army on each map, from before the version field existed,
- * from version 1, from version 2 (plus its full column of 24 circles) and
- * from version 3. */
+ * from version 1, from version 2 (plus its full column of 24 circles), from
+ * version 3, from version 4 and from version 5. */
 static void test_old_code_refused(void)
 {
     static const char *OLD[] = { "040MGBGH", "240MGBGK", "440MGBGN",
                                  "810542MC", "8H0542MW", "910542MD",
                                  "G10542MM", "GH0542M4", "H10542MN",
                                  "GC0002G2G1W180S0F08R502T1J0VGF0844C2B180N8B85Y341MGVGECE",
-                                 "R0202550C", "R2202550J", "R4202550R" };
+                                 "R0202550C", "R2202550J", "R4202550R",
+                                 "S02003D3E80", "S22003D3E86", "S42003D3E8C", "S62003D3E8J",
+                                 "T020022TTM", "T220022TTT", "T420022TT0", "T620022TT6" };
     for (size_t i = 0; i < sizeof OLD / sizeof OLD[0]; i++) {
         int mid; Army a;
         const char *err = army_import(OLD[i], NO_BUDGET, &mid, &a);
@@ -426,8 +555,8 @@ static void test_arrows_fit(void)
  * no path leads, so it never moves; the archer tries every tile within its range. */
 static void test_approved_shots_land(void)
 {
-    Army archer = { .n = 1, .p = { { U_TRIANGLE, 0, 0 } } };
-    Army target = { .n = 1, .p = { { U_CIRCLE, 0, 0 } } };
+    Army archer = { .n = 1, .p = { unit_at(U_TRIANGLE, 0, 0) } };
+    Army target = { .n = 1, .p = { unit_at(U_CIRCLE, 0, 0) } };
     const UnitDef *d = &UNIT_DEFS[U_TRIANGLE];
     int shots = 0;
     for (int map = 0; map < NUM_MAPS; map++) {
@@ -458,7 +587,8 @@ static Army raw_army(void)
     Army a = { .n = (int)(rng_next(&rng) % (MAX_PLACED + 1)) };
     for (int k = 0; k < a.n; k++)
         a.p[k] = (Placement){ (uint8_t)(rng_next(&rng) % U_TYPES),
-                              (uint8_t)(rng_next(&rng) % HALF_W), (uint8_t)(rng_next(&rng) % MAP_H) };
+                              (uint8_t)(rng_next(&rng) % HALF_W), (uint8_t)(rng_next(&rng) % MAP_H),
+                              (uint8_t)((rng_next(&rng) >> 16) % GOAL_COUNT) };
     return a;
 }
 
@@ -545,6 +675,11 @@ int main(void)
     test_pike_outreaches_sword();
     test_cavalry_hunts_archers();
     test_cavalry_skips_unreachable_archers();
+    test_flank_order();
+    test_dart_orders();
+    test_flanker_fights_close_foes();
+    test_code_carries_orders();
+    test_matchups();
     test_start_needs_both_armies();
     test_old_code_refused();
     test_arrows_fit();

@@ -9,17 +9,21 @@
 #include <string.h>
 
 /* ------------------------------------------------------------------------ *
- * Unit stats. A new shape needs: a UnitType in world.h, a row here, and a
- * DRAW_BODY entry in main.c (a compile error says so if missing). Numbers are
- * placeholders to balance; changing them changes fights, so bump CODE_VERSION.
+ * Unit stats. A new shape needs: a UnitType in world.h, a row here, a place in
+ * FLANK_ORDER, a DRAW_BODY entry in main.c and its MATCHUPS in test.c (a compile
+ * error says so if one is missing). Numbers are placeholders to balance (`make
+ * test` prints who beats whom); changing them changes fights, so bump CODE_VERSION.
  * ------------------------------------------------------------------------ */
 const UnitDef UNIT_DEFS[U_TYPES] = {
     /* name       cost  hp  dmg  cd  speed  range      proj  radius  goal */
     { "Circle",    1,   60,   8, 15,  13,   FIX * 9/8,   0,    90,  GOAL_NEAREST },  /* infantry */
     { "Triangle",  2,   30,   9, 20,  11,   FIX * 8,    68,    90,  GOAL_NEAREST },  /* archer   */
-    { "Square",    3,  240,  18, 20,   6,   FIX * 2,     0,   110,  GOAL_NEAREST },  /* pikeman  */
-    { "Dart",      4,  180,  18, 18,  26,   FIX * 9/8,   0,   110,  GOAL_RANGED  },  /* cavalry  */
+    { "Square",    3,  220,  18, 20,   6,   FIX * 2,     0,   110,  GOAL_NEAREST },  /* pikeman  */
+    { "Dart",      4,  180,  18, 18,  26,   FIX * 9/8,   0,   110,  GOAL_FLANK   },  /* cavalry  */
 };
+
+const UnitType FLANK_ORDER[] = { U_TRIANGLE, U_DART, U_CIRCLE, U_SQUARE };
+_Static_assert(sizeof FLANK_ORDER / sizeof FLANK_ORDER[0] == U_TYPES, "every unit type needs a place in FLANK_ORDER");
 
 const char *MAP_NAMES[NUM_MAPS] = { "Meadow", "River", "Fortress", "Plains" };
 
@@ -123,6 +127,7 @@ int army_cmp(const Army *a, const Army *b)
     for (int i = 0; i < a->n; i++) {
         int c = place_cell(a->p[i]) - place_cell(b->p[i]);
         if (!c) c = a->p[i].type - b->p[i].type;
+        if (!c) c = a->p[i].goal - b->p[i].goal;
         if (c) return c;
     }
     return 0;
@@ -140,6 +145,7 @@ const char *army_validate(const Rules *r, const Army *a)
         if (p->type >= U_TYPES)                 return "unknown unit type";
         if (p->x >= HALF_W || p->y >= MAP_H)    return "unit outside own half";
         if (tile_blocks_move(m->t[p->y][p->x])) return "unit on water/building";
+        if (p->goal != GOAL_NEAREST && p->goal != UNIT_DEFS[p->type].goal) return "unit can't follow its order";
         if (i == 0) continue;
         int prev = place_cell(a->p[i - 1]), cell = place_cell(*p);
         if (cell == prev)                       return "two units on one tile";
@@ -186,6 +192,7 @@ Army army_random(const Rules *r, uint32_t *rng)
         p.type = (uint8_t)(rng_next(rng) % U_TYPES);
         p.x    = (uint8_t)(rng_next(rng) % HALF_W);
         p.y    = (uint8_t)(rng_next(rng) % MAP_H);
+        p.goal = (uint8_t)(rng_next(rng) >> 16 & 1 ? UNIT_DEFS[p.type].goal : GOAL_NEAREST);
         army_add(r, &a, p);
     }
     return a;

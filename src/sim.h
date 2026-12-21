@@ -29,7 +29,7 @@ typedef enum {
 typedef struct {
     int32_t x, y;
     int16_t hp, cd;
-    uint8_t type, team, alive, _pad;
+    uint8_t type, team, alive, goal;
 } Unit;
 
 typedef struct {
@@ -46,7 +46,8 @@ typedef struct {
     Proj     pr[MAX_PROJ];
     int      tick;
     Outcome  outcome;
-    /* [team][goal]: BFS distance to the nearest foe that goal marches on;
+    UnitType prey[2];                 /* the foes each team's GOAL_FLANK units march on now */
+    /* [team][goal]: path cost to the nearest foe that goal marches on;
      * only goals some unit of the team has are kept up to date */
     uint16_t flow[2][GOAL_COUNT][MAP_H][MAP_W];
 } Sim;
@@ -57,7 +58,9 @@ void     sim_init(Sim *s, int mapid, const Army *red, const Army *blue);
 void     sim_step(Sim *s);
 uint32_t sim_checksum(const Sim *s);   /* all fight state: compare two machines */
 /* The index of the foe u (one of s->u) attacks when its cooldown allows: the
- * nearest within its reach, for an archer one its arrow lands on. -1 if none. */
+ * nearest within its reach, for an archer one its arrow lands on. A flanking
+ * unit passes by foes other than its prey unless they are almost touching it.
+ * -1 if none. */
 int      sim_foe_in_reach(const Sim *s, const Unit *u);
 /* The most arrows two armies can have in flight at once, whatever their
  * budget: MAX_PLACED archers each, each with every arrow it fires within one

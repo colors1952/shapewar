@@ -52,7 +52,8 @@ typedef struct {                   /* MODE_TYPE_CODE text field */
 typedef struct {
     Mode     mode;
     Lobby    lobby;
-    UnitType sel;                  /* unit type to place */
+    UnitType sel;                  /* unit type to place... */
+    Goal     sel_goal;             /* ...and its order */
     Fight    fight;
     Input    input;
     Settings settings;
@@ -182,6 +183,26 @@ static void headings_update(Fight *f, int ticks)
 }
 
 /* ---- actions ------------------------------------------------------------ */
+/* Pick the type to place, with its default order; picking it again switches
+ * between that and GOAL_NEAREST. */
+static void select_unit(Game *g, UnitType t)
+{
+    static const char *ORDER_TXT[GOAL_COUNT] = {
+        [GOAL_NEAREST] = "charge the nearest enemy", [GOAL_FLANK] = "flank, archers first",
+    };
+    Goal usual = UNIT_DEFS[t].goal;
+    g->sel_goal = g->sel == t && g->sel_goal == usual ? GOAL_NEAREST : usual;
+    g->sel = t;
+    if (usual != GOAL_NEAREST)
+        say(g, "%s order: %s. Press %d again to switch.", UNIT_DEFS[t].name, ORDER_TXT[g->sel_goal], t + 1);
+}
+
+/* what a click on tile (tx,ty) places */
+static Placement selected_at(const Game *g, int tx, int ty)
+{
+    return (Placement){ (uint8_t)g->sel, (uint8_t)tx, (uint8_t)ty, (uint8_t)g->sel_goal };
+}
+
 static int import_text(Game *g, const char *text)
 {
     const char *err = lobby_import(&g->lobby, text);
@@ -329,7 +350,7 @@ static void draw_map(const Map *m)
         }
 }
 
-/* One body drawer per unit type, centred on c; angle 0 = facing +x. */
+/* Draws a unit's body, centred on c; angle 0 = facing +x. */
 typedef void (*DrawBody)(Vector2 c, float angle, Color col, Color edge);
 
 static void body_circle(Vector2 c, float angle, Color col, Color edge)
@@ -349,29 +370,45 @@ static void body_square(Vector2 c, float angle, Color col, Color edge)
     DrawPolyLines(c, 4, 14, angle + 45, edge);
 }
 
-/* an arrowhead: a triangle with a smaller one notched out of its back.
- * Outline in order tip, back corner, notch, other back corner. */
+enum { MAX_OUTLINE = 6 };
+
+/* A body with a tip at outline[0], the rest of it in order around the edge, every
+ * point in straight view of the tip. */
+static void draw_arrowhead(const Vector2 *outline, int n, Vector2 c, float angle, Color col, Color edge)
+{
+    float cs = cosf(angle * DEG2RAD), sn = sinf(angle * DEG2RAD);
+    Vector2 p[MAX_OUTLINE];
+    assert(n <= MAX_OUTLINE);
+    for (int i = 0; i < n; i++)
+        p[i] = (Vector2){ c.x + outline[i].x * cs - outline[i].y * sn, c.y + outline[i].x * sn + outline[i].y * cs };
+    for (int i = 1; i + 1 < n; i++) DrawTriangle(p[0], p[i], p[i + 1], col);   /* counter-clockwise on screen, as raylib needs */
+    for (int i = 0; i < n; i++) DrawLineV(p[i], p[(i + 1) % n], edge);
+}
+/* flanking: two spikes at the back */
 static void body_dart(Vector2 c, float angle, Color col, Color edge)
 {
-    static const Vector2 OUTLINE[4] = { { 12, 0 }, { -9, -10 }, { -3, 0 }, { -9, 10 } };
-    float cs = cosf(angle * DEG2RAD), sn = sinf(angle * DEG2RAD);
-    Vector2 p[4];
-    for (int i = 0; i < 4; i++)
-        p[i] = (Vector2){ c.x + OUTLINE[i].x * cs - OUTLINE[i].y * sn, c.y + OUTLINE[i].x * sn + OUTLINE[i].y * cs };
-    DrawTriangle(p[0], p[1], p[2], col);           /* counter-clockwise on screen, as raylib needs */
-    DrawTriangle(p[0], p[2], p[3], col);
-    for (int i = 0; i < 4; i++) DrawLineV(p[i], p[(i + 1) % 4], edge);
+    static const Vector2 OUTLINE[] = { { 12, 0 }, { -9, -10 }, { -3, 0 }, { -9, 10 } };
+    draw_arrowhead(OUTLINE, sizeof OUTLINE / sizeof OUTLINE[0], c, angle, col, edge);
+}
+/* charging: a third spike between them */
+static void body_dart_charge(Vector2 c, float angle, Color col, Color edge)
+{
+    static const Vector2 OUTLINE[] = { { 12, 0 }, { -9, -10 }, { -4, -4 }, { -12, 0 }, { -4, 4 }, { -9, 10 } };
+    draw_arrowhead(OUTLINE, sizeof OUTLINE / sizeof OUTLINE[0], c, angle, col, edge);
 }
 
-static const DrawBody DRAW_BODY[] = {
-    [U_CIRCLE] = body_circle, [U_TRIANGLE] = body_triangle, [U_SQUARE] = body_square,
-    [U_DART] = body_dart,
+/* by type, then order: one entry for each order army_validate lets the type have */
+static const DrawBody DRAW_BODY[][GOAL_COUNT] = {
+    [U_CIRCLE]   = { [GOAL_NEAREST] = body_circle },
+    [U_TRIANGLE] = { [GOAL_NEAREST] = body_triangle },
+    [U_SQUARE]   = { [GOAL_NEAREST] = body_square },
+    [U_DART]     = { [GOAL_NEAREST] = body_dart_charge, [GOAL_FLANK] = body_dart },
 };
 _Static_assert(sizeof DRAW_BODY / sizeof DRAW_BODY[0] == U_TYPES, "every unit type needs a DRAW_BODY entry");
 
-static void draw_shape(UnitType type, Color col, float angle, float cx, float cy)
+static void draw_shape(UnitType type, Goal goal, Color col, float angle, float cx, float cy)
 {
-    DRAW_BODY[type]((Vector2){ cx, cy }, angle, col, (Color){ 15, 15, 20, 255 });
+    DRAW_BODY[type][goal]((Vector2){ cx, cy }, angle, col, (Color){ 15, 15, 20, 255 });
 }
 
 static void draw_hp_bar(float cx, float cy, float hpfrac, HpBars shown)
@@ -381,9 +418,9 @@ static void draw_hp_bar(float cx, float cy, float hpfrac, HpBars shown)
     DrawRectangle((int)cx - 10, (int)cy - 17, (int)(20 * hpfrac), 3, (Color){ 90, 230, 90, 255 });
 }
 
-static void draw_tile_shape(UnitType type, int tx, int ty)
+static void draw_placement(Placement p)
 {
-    draw_shape(type, MINE_C, 0, tx * TILE + TILE / 2.0f, ty * TILE + TILE / 2.0f);
+    draw_shape(p.type, p.goal, MINE_C, 0, p.x * TILE + TILE / 2.0f, p.y * TILE + TILE / 2.0f);
 }
 
 /* the map, your army and the HUD: what both lobby modes show */
@@ -394,7 +431,7 @@ static void draw_lobby(const Game *g)
     /* you always place on the left half; shade the other one */
     DrawRectangle(HALF_W * TILE, 0, HALF_W * TILE, MAP_PY, (Color){ 0, 0, 0, 120 });
     DrawRectangle(MAP_PX / 2 - 1, 0, 2, MAP_PY, WHITE);
-    for (int i = 0; i < l->mine.n; i++) draw_tile_shape(l->mine.p[i].type, l->mine.p[i].x, l->mine.p[i].y);
+    for (int i = 0; i < l->mine.n; i++) draw_placement(l->mine.p[i]);
 
     int y = MAP_PY + 6;
     DrawText(TextFormat("PLACEMENT  map: %s   budget: %d/%d", MAP_NAMES[l->rules.mapid],
@@ -409,7 +446,8 @@ static void draw_lobby(const Game *g)
                  t == g->sel ? YELLOW : LIGHTGRAY);
     }
     y += 20;
-    DrawText("LMB place  RMB remove  C clear  M next map  R random opponent   ESC menu", 8, y, 14, LIGHTGRAY);
+    DrawText("LMB place  RMB remove  C clear  M next map  R random opponent   4 again: darts flank/charge   ESC menu",
+             8, y, 14, LIGHTGRAY);
     y += 18;
     DrawText("H type OPPONENT code   Ctrl+C copy yours   Ctrl+V paste theirs   SPACE fight", 8, y, 14, LIGHTGRAY);
     y += 22;
@@ -442,9 +480,10 @@ static void draw_place(const Game *g)
     int tx, ty;
     if (!mouse_tile(&tx, &ty)) return;
     Lobby trial = g->lobby;                        /* what a click would do, on a copy */
-    int ok = lobby_place(&trial, (Placement){ g->sel, (uint8_t)tx, (uint8_t)ty });
+    Placement p = selected_at(g, tx, ty);
+    int ok = lobby_place(&trial, p);
     DrawRectangleLines(tx * TILE, ty * TILE, TILE, TILE, ok ? WHITE : (Color){ 255, 80, 80, 255 });
-    if (ok) draw_tile_shape(g->sel, tx, ty);
+    if (ok) draw_placement(p);
 }
 
 static void draw_type_code(const Game *g)
@@ -471,7 +510,7 @@ static void draw_fight(const Game *g)
         const Unit *u = &s->u[i];
         if (!u->alive) continue;
         float cx = (float)u->x * TILE / FIX, cy = (float)u->y * TILE / FIX;
-        draw_shape(u->type, u->team == TEAM_RED ? RED_C : BLUE_C, f->head[i].angle, cx, cy);
+        draw_shape(u->type, u->goal, u->team == TEAM_RED ? RED_C : BLUE_C, f->head[i].angle, cx, cy);
         draw_hp_bar(cx, cy, (float)u->hp / UNIT_DEFS[u->type].hp, g->settings.v[SET_HP_BARS]);
     }
     for (int i = 0; i < MAX_PROJ; i++) {
@@ -521,7 +560,7 @@ static void update_place(Game *g)
         if (IsKeyPressed(KEY_C)) copy_my_code(g);
         if (IsKeyPressed(KEY_V)) paste_code(g);
     } else {
-        for (UnitType t = 0; t < U_TYPES; t++) if (IsKeyPressed(KEY_ONE + t)) g->sel = t;
+        for (UnitType t = 0; t < U_TYPES; t++) if (IsKeyPressed(KEY_ONE + t)) select_unit(g, t);
         if (IsKeyPressed(KEY_C)) { lobby_clear(l); say(g, "Cleared."); }
         if (IsKeyPressed(KEY_R)) random_opponent(g);
         if (IsKeyPressed(KEY_M)) {
@@ -543,8 +582,7 @@ static void update_place(Game *g)
 
     int tx, ty;
     if (!mouse_tile(&tx, &ty)) return;
-    if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) &&
-        lobby_place(l, (Placement){ g->sel, (uint8_t)tx, (uint8_t)ty }))
+    if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && lobby_place(l, selected_at(g, tx, ty)))
         g->status[0] = 0;
     if (IsMouseButtonPressed(MOUSE_BUTTON_RIGHT)) lobby_remove_at(l, tx, ty);
 }
@@ -622,6 +660,7 @@ int main(int argc, char **argv)
     g.rng = (uint32_t)time(NULL);
     g.mode = MODE_MENU;
     g.sel = U_CIRCLE;
+    g.sel_goal = UNIT_DEFS[U_CIRCLE].goal;
     lobby_init(&g.lobby, (Rules){ 0, MULTIPLAYER_BUDGET });
     say(&g, "Place shapes on your half, then trade army codes with a friend.");
     if (argc > 1 && import_text(&g, argv[1]))       /* ./shapewar <opponent code> */

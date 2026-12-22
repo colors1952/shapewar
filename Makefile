@@ -7,6 +7,8 @@ CC      ?= cc
 CFLAGS  ?= -O2 -std=c11 -Wall -Wextra
 CORE     = src/world.c src/sim.c src/armycode.c src/lobby.c src/settings.c
 HEADERS  = src/world.h src/sim.h src/armycode.h src/lobby.h src/settings.h src/rng.h
+GAME     = src/main.c src/menu.c src/place.c src/sandbox.c src/fight.c src/board.c src/draw.c $(CORE)
+GAME_HEADERS = src/game.h src/board.h src/draw.h $(HEADERS)
 
 RAYLIB_VER  = 5.5
 RAYLIB_URL  = https://github.com/raysan5/raylib.git
@@ -31,8 +33,8 @@ else
   GAME_DEPS   = $(RAYLIB_LIB)
 endif
 
-shapewar: src/main.c $(CORE) $(HEADERS) $(GAME_DEPS)
-	$(CC) $(CFLAGS) $(GAME_CFLAGS) -o $@ src/main.c $(CORE) $(GAME_LIBS)
+shapewar: $(GAME) $(GAME_HEADERS) $(GAME_DEPS)
+	$(CC) $(CFLAGS) $(GAME_CFLAGS) -o $@ $(GAME) $(GAME_LIBS)
 
 # no system raylib: fetch + build it once, locally, inside this folder
 $(RAYLIB_LIB):
@@ -41,8 +43,8 @@ $(RAYLIB_LIB):
 	$(MAKE) -C $(RAYLIB_DIR)/src PLATFORM=PLATFORM_DESKTOP
 
 # -mwindows: GUI app, no console window opens next to the game
-shapewar.exe: src/main.c $(CORE) $(HEADERS) $(WIN_RAYLIB_LIB)
-	$(WIN_CC) $(CFLAGS) -I$(WIN_RAYLIB_DIR)/src -o $@ src/main.c $(CORE) \
+shapewar.exe: $(GAME) $(GAME_HEADERS) $(WIN_RAYLIB_LIB)
+	$(WIN_CC) $(CFLAGS) -I$(WIN_RAYLIB_DIR)/src -o $@ $(GAME) \
 		$(WIN_RAYLIB_LIB) -static -mwindows -lopengl32 -lgdi32 -lwinmm
 
 $(WIN_RAYLIB_LIB):

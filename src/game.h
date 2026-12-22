@@ -1,0 +1,82 @@
+/*
+ * game.h - the front end's state, and the screens that update and draw it. main.c
+ * runs the screen of the current mode; a screen moves on by setting g->mode.
+ * All game rules live in lobby.c, world.c and sim.c.
+ */
+#ifndef GAME_H
+#define GAME_H
+#include "lobby.h"
+#include "settings.h"
+
+typedef enum {
+    MODE_MENU, MODE_SINGLEPLAYER, MODE_INFO, MODE_QUIT,
+    MODE_SETTINGS, MODE_VIDEO, MODE_INTERFACE, MODE_GAMEPLAY,
+    MODE_PLACE, MODE_TYPE_CODE, MODE_SANDBOX, MODE_FIGHT, MODE_COUNT
+} Mode;
+
+typedef struct {                   /* how a unit is drawn, beyond what the sim knows */
+    float   angle;                 /* degrees, 0 = +x, screen y down */
+    float   white;                 /* 1 = just hurt, fading to 0 */
+    float   dead;                  /* seconds since it died, 0 while alive */
+    int32_t x, y;                  /* where it stood... */
+    int     hp;                    /* ...and its hp at the last update */
+} Look;
+
+typedef struct {                   /* MODE_FIGHT */
+    Sim     start, sim;            /* as it began, and now */
+    Look    look[MAX_UNITS];       /* by unit index, like sim.u */
+    Seat    seat;
+    Mode    from;                  /* the screen to go back to */
+    int     speed_shift, paused;
+    float   acc;                   /* ticks owed to the sim */
+} Fight;
+
+typedef struct {                   /* MODE_TYPE_CODE text field */
+    char text[200];
+    int  len;
+} Input;
+
+typedef struct {                   /* MODE_SANDBOX */
+    Rules rules;
+    Army  side[2];                 /* by team, each in its own frame */
+} Sandbox;
+
+typedef struct {
+    Mode     mode;
+    Lobby    lobby;
+    Sandbox  sandbox;
+    UnitType sel;                  /* unit type to place... */
+    Goal     sel_goal;             /* ...and its order */
+    Fight    fight;
+    Input    input;
+    Settings settings;
+    char     settings_path[512];
+    char     status[200];
+    uint32_t rng;
+    int      quit;                 /* the main loop stops after this frame */
+} Game;
+
+/* ---- board.c: the rest of it is in board.h ------------------------------- */
+void say(Game *g, const char *fmt, ...);        /* sets the status line under a map you place on */
+
+/* ---- menu.c: every mode that is a title over a column of buttons -------- */
+void update_menu(Game *g);
+void draw_menu(const Game *g);
+
+/* ---- place.c: placing your army and loading the opponent's -------------- */
+int  import_text(Game *g, const char *text);    /* loads an opponent code and says how it went; 1 if loaded */
+void update_place(Game *g);
+void draw_place(const Game *g);
+void update_type_code(Game *g);
+void draw_type_code(const Game *g);
+
+/* ---- sandbox.c: placing both armies, at any cost ------------------------- */
+void update_sandbox(Game *g);
+void draw_sandbox(const Game *g);
+
+/* ---- fight.c: watching the battle --------------------------------------- */
+void start_fight(Game *g, const Sim *start, Seat seat);   /* goes back to the current screen after */
+void update_fight(Game *g);
+void draw_fight(const Game *g);
+
+#endif

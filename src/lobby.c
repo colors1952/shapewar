@@ -10,14 +10,9 @@ void lobby_init(Lobby *l, Rules rules)
 
 int lobby_set_map(Lobby *l, int mapid)
 {
-    Rules rules = { mapid, l->rules.budget };
-    Army keep = { .n = 0 };
-    for (int i = 0; i < l->mine.n; i++) army_add(&rules, &keep, l->mine.p[i]);
-    int dropped = l->mine.n - keep.n;
-    l->rules = rules;
-    l->mine = keep;
+    l->rules.mapid = mapid;
     l->opp.n = 0;
-    return dropped;
+    return army_refit(&l->rules, &l->mine);
 }
 
 int  lobby_place(Lobby *l, Placement p)  { return army_add(&l->rules, &l->mine, p); }
@@ -68,6 +63,6 @@ Verdict lobby_verdict(Seat seat, Outcome o)
     if (o == OUTCOME_RUNNING) return VERDICT_RUNNING;
     if (o == OUTCOME_DRAW)    return VERDICT_DRAW;
     int red_won = o == OUTCOME_RED_WINS;
-    if (seat == SEAT_MIRROR)  return red_won ? VERDICT_RED_WINS : VERDICT_BLUE_WINS;
+    if (seat == SEAT_MIRROR || seat == SEAT_NONE) return red_won ? VERDICT_RED_WINS : VERDICT_BLUE_WINS;
     return red_won == (seat == SEAT_RED) ? VERDICT_WIN : VERDICT_LOSE;
 }

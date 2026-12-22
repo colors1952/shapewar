@@ -105,6 +105,8 @@ int         army_cost(const Army *a);
 const char *army_validate(const Rules *r, const Army *a);  /* NULL = ok: THE rules */
 int         army_add(const Rules *r, Army *a, Placement p); /* 1 if legal and added */
 void        army_remove_at(Army *a, int x, int y);          /* the unit on tile (x,y), if any */
+/* Drops the units that are not legal under r; returns how many. */
+int         army_refit(const Rules *r, Army *a);
 /* < 0: a plays red, > 0: b plays red, 0: identical armies (a mirror match) */
 int         army_cmp(const Army *a, const Army *b);
 Army        army_random(const Rules *r, uint32_t *rng);   /* rng: see rng.h */

@@ -35,8 +35,9 @@ const char *lobby_import(Lobby *l, const char *code);
 void lobby_random_opponent(Lobby *l, uint32_t *rng);
 
 /* Which army you are in the fight. In a mirror match both players fielded the
- * identical army, so there is no "you": both PCs show the same neutral result. */
-typedef enum { SEAT_RED, SEAT_BLUE, SEAT_MIRROR, SEAT_COUNT } Seat;
+ * identical army, so there is no "you": both PCs show the same neutral result.
+ * SEAT_NONE: neither army is "you", as in the sandbox. */
+typedef enum { SEAT_RED, SEAT_BLUE, SEAT_MIRROR, SEAT_NONE, SEAT_COUNT } Seat;
 
 /* Set up the fight in *s and say which army is yours in *seat. Red/blue is
  * decided by army_cmp, so both players' PCs set up the identical fight.
@@ -44,8 +45,8 @@ typedef enum { SEAT_RED, SEAT_BLUE, SEAT_MIRROR, SEAT_COUNT } Seat;
 const char *lobby_start(const Lobby *l, Sim *s, Seat *seat);
 
 /* What the outcome means for the player in `seat`. Two players' PCs give
- * opposite verdicts (WIN / LOSE), or the same one (DRAW, or in a mirror match
- * RED_WINS / BLUE_WINS, since there is no "you"). */
+ * opposite verdicts (WIN / LOSE), or the same one (DRAW, or without a side of
+ * your own RED_WINS / BLUE_WINS, since there is no "you"). */
 typedef enum {
     VERDICT_RUNNING = 0, VERDICT_WIN, VERDICT_LOSE, VERDICT_DRAW,
     VERDICT_RED_WINS, VERDICT_BLUE_WINS, VERDICT_COUNT

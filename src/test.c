@@ -157,6 +157,7 @@ static void test_verdicts(void)
         [SEAT_RED]    = { VERDICT_RUNNING, VERDICT_WIN,      VERDICT_LOSE,      VERDICT_DRAW },
         [SEAT_BLUE]   = { VERDICT_RUNNING, VERDICT_LOSE,     VERDICT_WIN,       VERDICT_DRAW },
         [SEAT_MIRROR] = { VERDICT_RUNNING, VERDICT_RED_WINS, VERDICT_BLUE_WINS, VERDICT_DRAW },
+        [SEAT_NONE]   = { VERDICT_RUNNING, VERDICT_RED_WINS, VERDICT_BLUE_WINS, VERDICT_DRAW },
     };
     for (Seat seat = 0; seat < SEAT_COUNT; seat++)
         for (Outcome o = 0; o < OUTCOME_COUNT; o++)

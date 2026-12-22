@@ -10,7 +10,7 @@
 
 /* ------------------------------------------------------------------------ *
  * Unit stats. A new shape needs: a UnitType in world.h, a row here, a
- * DRAW_BODY entry in main.c and its MATCHUPS in test.c (a compile error says so if
+ * DRAW_BODY entry in draw.c and its MATCHUPS in test.c (a compile error says so if
  * one of those two is missing). Numbers are placeholders to balance (`make
  * test` prints who beats whom); changing them changes fights, so bump CODE_VERSION.
  * ------------------------------------------------------------------------ */
@@ -219,6 +219,15 @@ void army_remove_at(Army *a, int x, int y)
             a->n--;
             return;
         }
+}
+
+int army_refit(const Rules *r, Army *a)
+{
+    Army keep = { .n = 0 };
+    for (int i = 0; i < a->n; i++) army_add(r, &keep, a->p[i]);
+    int dropped = a->n - keep.n;
+    *a = keep;
+    return dropped;
 }
 
 Army army_random(const Rules *r, uint32_t *rng)

@@ -21,13 +21,17 @@ and watch both armies fight. Offline, 2D, C + raylib.
 
 ## Controls
 
-Menu: click a button (SINGLEPLAYER is greyed out until it exists);
+Menu: click a button (greyed-out ones don't exist yet);
+SINGLEPLAYER has the sandbox, and later the campaign;
 MULTIPLAYER goes to placement, SETTINGS has video, interface and gameplay pages (sound is greyed
 out; click a setting to change it, saved in shapewar.cfg next to the game), INFO shows the project
 link (click it to open). ESC goes back; on the main menu it asks to quit: ENTER quits, ESC cancels.
 Placement: 1-5 pick shape (4 again: darts flank or charge) - LMB place - RMB remove - C clear -
 M next map - R random opponent - H type opponent's code by hand (ENTER loads) - Ctrl+C copy yours - Ctrl+V paste theirs -
 SPACE fight - ESC menu.
+Sandbox: place on both halves at any cost, up to 31 units a side. 1-5, LMB, RMB, M and SPACE work as in
+placement; C clear, R random army, Ctrl+C copy its code and Ctrl+V paste one act on the half under the mouse -
+ESC back.
 Fight: SPACE pause - UP/DOWN speed - R restart - ESC back.
 
 ## Layout
@@ -44,7 +48,14 @@ Fight: SPACE pause - UP/DOWN speed - R restart - ESC back.
                        who plays red, and what the outcome means for you (lobby_verdict)
     src/settings.[ch]  player preferences and the file that keeps them
     src/rng.h          tiny deterministic RNG for random armies
-    src/main.c         raylib 2D front end: menus, input -> Lobby actions, draws Lobby/Sim
+    src/game.h         the raylib 2D front end's state, and the screens below
+    src/main.c         its window and main loop: runs the current mode's screen
+    src/menu.c         the menus
+    src/place.c        placement and typing a code: input -> Lobby actions, draws Lobby
+    src/sandbox.c      the sandbox: placing both armies
+    src/fight.c        the fight: runs and draws Sim, with turning, damage and death effects
+    src/board.[ch]     picking and placing units, shared by both placement screens
+    src/draw.[ch]      window layout, and drawing the map and units for any screen
     src/test.c         headless tests, incl. a two-PC code swap and the balance table
                        (which unit type beats which, on every map)
 

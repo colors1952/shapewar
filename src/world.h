@@ -23,8 +23,8 @@
 #define MAX_PLACED 31               /* per army */
 #define MULTIPLAYER_BUDGET 24       /* points each player may spend in a multiplayer match; new value: bump CODE_VERSION */
 #define NO_BUDGET  INT_MAX          /* armies of any cost */
-#define NUM_MAPS   4
 
+typedef enum { MAP_MEADOW = 0, MAP_RIVER, MAP_FORTRESS, MAP_PLAINS, NUM_MAPS } MapId;
 typedef enum { T_GRASS = 0, T_WATER, T_FOREST, T_BUILDING } Tile;
 /* grass: free.  water: blocks movement only.  forest: blocks arrows only.
  * building: blocks both. */
@@ -56,6 +56,7 @@ typedef struct {
 } UnitDef;
 
 extern const UnitDef UNIT_DEFS[U_TYPES];
+int hits_to_kill(const UnitDef *by, const UnitDef *target);   /* from full health */
 
 /* ---- map ---------------------------------------------------------------- *
  * Every map is mirror-symmetric left/right (test.c checks this), so an army
@@ -99,11 +100,15 @@ int32_t place_center_y(Placement p);
 
 /* What a legal army must fit: set by the match (multiplayer, a campaign
  * level, the sandbox), not by the army code. */
-typedef struct { int mapid, budget; } Rules;
+typedef struct {
+    int        mapid, budget;
+    const int *stock;   /* [U_TYPES]: how many of each type there are to place; NULL: any number */
+} Rules;
 
 int         army_cost(const Army *a);
 const char *army_validate(const Rules *r, const Army *a);  /* NULL = ok: THE rules */
 int         army_add(const Rules *r, Army *a, Placement p); /* 1 if legal and added */
+int         army_at(const Army *a, int x, int y);           /* index of the unit on tile (x,y), or -1 */
 void        army_remove_at(Army *a, int x, int y);          /* the unit on tile (x,y), if any */
 /* Drops the units that are not legal under r; returns how many. */
 int         army_refit(const Rules *r, Army *a);

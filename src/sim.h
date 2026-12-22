@@ -42,6 +42,7 @@ typedef struct {
 
 typedef struct {
     const Map *map;                   /* map_get(mapid): shared, never changes */
+    UnitDef  stats[2][U_TYPES];       /* [team]: each side fights with its own, set by sim_init */
     Unit     u[MAX_UNITS];
     int      nu;
     Proj     pr[MAX_PROJ];
@@ -54,19 +55,22 @@ typedef struct {
 } Sim;
 
 /* Both armies valid (so canonical) and in their own frames; use army_cmp to
- * decide which is red. */
-void     sim_init(Sim *s, int mapid, const Army *red, const Army *blue);
+ * decide which is red. The stats are copied; UNIT_DEFS holds the normal ones. */
+void     sim_init(Sim *s, int mapid, const Army *red, const Army *blue,
+                  const UnitDef red_stats[U_TYPES], const UnitDef blue_stats[U_TYPES]);
 void     sim_step(Sim *s);
+const UnitDef *sim_def(const Sim *s, const Unit *u);   /* the stats u fights with */
 uint32_t sim_checksum(const Sim *s);   /* all fight state: compare two machines */
 /* The index of the foe u (one of s->u) attacks when its cooldown allows: the
  * nearest within its reach, for a shooter one its shot lands on. A flanking
  * unit passes by foes other than its prey unless they are almost touching it.
  * -1 if none. */
 int      sim_foe_in_reach(const Sim *s, const Unit *u);
-/* The most shots two armies can have in flight at once, whatever their
- * budget: MAX_PLACED shooters each, each with every shot it fires within one
+/* The most shots an army with these stats can have in flight at once, whatever
+ * its budget: MAX_PLACED shooters, each with every shot it fires within one
  * shot lifetime.
- * Must be <= MAX_PROJ; tune MAX_PROJ if new unit stats push it past. */
-int      sim_max_shots(void);
+ * Both teams' together must be <= MAX_PROJ; tune MAX_PROJ if new unit stats
+ * push them past. */
+int      sim_max_shots(const UnitDef stats[U_TYPES]);
 
 #endif

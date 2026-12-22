@@ -60,6 +60,9 @@ static const struct { void (*update)(Game *); void (*draw)(const Game *); } MODE
     [MODE_TYPE_CODE] = { update_type_code, draw_type_code },
     [MODE_SANDBOX]   = { update_sandbox,   draw_sandbox   },
     [MODE_FIGHT]     = { update_fight,     draw_fight     },
+    [MODE_CAMPAIGN]  = { update_campaign,  draw_campaign  },
+    [MODE_LEVEL]     = { update_level,     draw_level     },
+    [MODE_LEVEL_FIGHT] = { update_level_fight, draw_level_fight },
 };
 
 /* ---- window ------------------------------------------------------------- */
@@ -84,8 +87,8 @@ int main(int argc, char **argv)
     g.mode = MODE_MENU;
     g.sel = U_CIRCLE;
     g.sel_goal = UNIT_DEFS[U_CIRCLE].goal;
-    lobby_init(&g.lobby, (Rules){ 0, MULTIPLAYER_BUDGET });
-    g.sandbox.rules = (Rules){ 0, NO_BUDGET };
+    lobby_init(&g.lobby, (Rules){ .budget = MULTIPLAYER_BUDGET });
+    g.sandbox.rules = (Rules){ .budget = NO_BUDGET };
     if (argc > 1) {                                  /* ./shapewar <opponent code> */
         import_text(&g, argv[1]);
         g.mode = MODE_PLACE;
@@ -97,15 +100,19 @@ int main(int argc, char **argv)
     set_glyph(GetFontDefault(), 'S', GLYPH_S);
     snprintf(g.settings_path, sizeof g.settings_path, "%sshapewar.cfg", GetApplicationDirectory());
     settings_load(&g.settings, g.settings_path);
+    snprintf(g.campaign.path, sizeof g.campaign.path, "%sshapewar.sav", GetApplicationDirectory());
+    g.campaign.loaded = campaign_load(&g.campaign.save, g.campaign.path);
 
     while (!g.quit && !WindowShouldClose()) {
         Camera2D view = fit_window(g.settings.v[SET_FULLSCREEN] == FULLSCREEN_ON);
         MODES[g.mode].update(&g);
         BeginDrawing();
         ClearBackground((Color){ 24, 26, 32, 255 });
+        BeginScissorMode((int)view.offset.x, (int)view.offset.y, (int)(MAP_PX * view.zoom), (int)(WIN_H * view.zoom));
         BeginMode2D(view);
         MODES[g.mode].draw(&g);
         EndMode2D();
+        EndScissorMode();
         EndDrawing();
     }
     CloseWindow();

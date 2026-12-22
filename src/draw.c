@@ -5,6 +5,8 @@
 
 float px_of(int32_t p) { return (float)p * TILE / FIX; }
 
+const char *points_text(int n) { return TextFormat("%d point%s", n, n == 1 ? "" : "s"); }
+
 Color team_color(Team team)
 {
     return team == TEAM_RED ? (Color){ 232, 74, 74, 255 } : (Color){ 74, 126, 240, 255 };

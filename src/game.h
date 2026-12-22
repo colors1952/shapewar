@@ -1,17 +1,19 @@
 /*
  * game.h - the front end's state, and the screens that update and draw it. main.c
  * runs the screen of the current mode; a screen moves on by setting g->mode.
- * All game rules live in lobby.c, world.c and sim.c.
+ * All game rules live in lobby.c, campaign.c, world.c and sim.c.
  */
 #ifndef GAME_H
 #define GAME_H
+#include "campaign.h"
 #include "lobby.h"
 #include "settings.h"
 
 typedef enum {
     MODE_MENU, MODE_SINGLEPLAYER, MODE_INFO, MODE_QUIT,
     MODE_SETTINGS, MODE_VIDEO, MODE_INTERFACE, MODE_GAMEPLAY,
-    MODE_PLACE, MODE_TYPE_CODE, MODE_SANDBOX, MODE_FIGHT, MODE_COUNT
+    MODE_PLACE, MODE_TYPE_CODE, MODE_SANDBOX, MODE_FIGHT,
+    MODE_CAMPAIGN, MODE_LEVEL, MODE_LEVEL_FIGHT, MODE_COUNT
 } Mode;
 
 typedef struct {                   /* how a unit is drawn, beyond what the sim knows */
@@ -41,10 +43,28 @@ typedef struct {                   /* MODE_SANDBOX */
     Army  side[2];                 /* by team, each in its own frame */
 } Sandbox;
 
+typedef struct {                   /* the upgrade tree on screen; all 0 = centred, normal size */
+    float x, y;                    /* pixels moved from the centre */
+    int   notches;                 /* of the mouse wheel zoomed in */
+    int   dragging;
+    float grab_x, grab_y;          /* while dragging: x, y minus the mouse's */
+} TreeView;
+
+typedef struct {                   /* the MODE_CAMPAIGN and MODE_LEVEL screens */
+    Campaign   save;
+    char       path[512];          /* its file */
+    LoadResult loaded;             /* how reading that went */
+    TreeView   tree;
+    int        level;              /* the one being played */
+    Army       mine[LEVEL_COUNT];  /* your last army on each level */
+    char       result[120];        /* what the current fight paid; empty until it ends */
+} CampaignPlay;
+
 typedef struct {
     Mode     mode;
     Lobby    lobby;
     Sandbox  sandbox;
+    CampaignPlay campaign;
     UnitType sel;                  /* unit type to place... */
     Goal     sel_goal;             /* ...and its order */
     Fight    fight;
@@ -73,6 +93,17 @@ void draw_type_code(const Game *g);
 /* ---- sandbox.c: placing both armies, at any cost ------------------------- */
 void update_sandbox(Game *g);
 void draw_sandbox(const Game *g);
+
+/* ---- home.c: the campaign's recruits, upgrades and levels ----------------- */
+void update_campaign(Game *g);
+void draw_campaign(const Game *g);
+
+/* ---- levels.c: placing for a level, and its fight ------------------------- */
+void open_level(Game *g, int level);
+void update_level(Game *g);
+void draw_level(const Game *g);
+void update_level_fight(Game *g);
+void draw_level_fight(const Game *g);
 
 /* ---- fight.c: watching the battle --------------------------------------- */
 void start_fight(Game *g, const Sim *start, Seat seat);   /* goes back to the current screen after */

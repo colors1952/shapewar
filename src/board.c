@@ -13,11 +13,14 @@ void say(Game *g, const char *fmt, ...)
 
 int ctrl_down(void) { return IsKeyDown(KEY_LEFT_CONTROL) || IsKeyDown(KEY_RIGHT_CONTROL); }
 
-int mouse_tile(int *tx, int *ty)
+Team mouse_half(void) { return GetMousePosition().x < MAP_PX / 2 ? TEAM_RED : TEAM_BLUE; }
+
+int mouse_cell(Team half, int *x, int *y)
 {
     Vector2 m = GetMousePosition();
     if (m.x < 0 || m.y < 0 || m.x >= MAP_PX || m.y >= MAP_PY) return 0;
-    *tx = (int)m.x / TILE; *ty = (int)m.y / TILE;
+    *x = (int)m.x / TILE; *y = (int)m.y / TILE;
+    if (half == TEAM_BLUE) *x = MIRROR_X(*x);
     return 1;
 }
 
@@ -35,9 +38,12 @@ static void select_unit(Game *g, UnitType t)
         say(g, "%s order: %s. Press %d again to switch.", UNIT_DEFS[t].name, ORDER_TXT[g->sel_goal], t + 1);
 }
 
-void update_picker(Game *g)
+static int on_offer(const Rules *r, UnitType t) { return !r->stock || r->stock[t] > 0; }
+
+void update_picker(Game *g, const Rules *r)
 {
-    for (UnitType t = 0; t < U_TYPES; t++) if (IsKeyPressed(KEY_ONE + t)) select_unit(g, t);
+    for (UnitType t = 0; t < U_TYPES; t++)
+        if (on_offer(r, t) && IsKeyPressed(KEY_ONE + t)) select_unit(g, t);
 }
 
 Placement selected_at(const Game *g, int tx, int ty)
@@ -48,27 +54,58 @@ Placement selected_at(const Game *g, int tx, int ty)
     return (Placement){ (uint8_t)g->sel, (uint8_t)tx, (uint8_t)ty, (uint8_t)g->sel_goal };
 }
 
-void draw_placement(Placement p, Team half, Color col)
+void click_army(Game *g, const Rules *r, Army *a, Team half)
+{
+    int x, y;
+    if (!mouse_cell(half, &x, &y)) return;
+    if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && army_add(r, a, selected_at(g, x, y))) g->status[0] = 0;
+    if (IsMouseButtonPressed(MOUSE_BUTTON_RIGHT)) army_remove_at(a, x, y);
+}
+
+static void draw_placement(Placement p, Team half, Color col)
 {
     float x = px_of(place_center_x(p));
     draw_shape(p.type, p.goal, col, half == TEAM_RED ? 0 : 180, half == TEAM_RED ? x : MAP_PX - x, px_of(place_center_y(p)));
 }
 
-void draw_preview(const Rules *r, const Army *a, Placement p, Team half, Color col)
+Rectangle placement_rect(Placement p, Team half)
 {
+    int size = UNIT_DEFS[p.type].size, left = half == TEAM_RED ? p.x : MIRROR_X(p.x + size - 1);
+    return (Rectangle){ left * TILE, (p.y - size + 1) * TILE, size * TILE, size * TILE };
+}
+
+void draw_army(const Army *a, Team half, Color col)
+{
+    for (int i = 0; i < a->n; i++) draw_placement(a->p[i], half, col);
+}
+
+void draw_preview(const Game *g, const Rules *r, const Army *a, Team half, Color col)
+{
+    int x, y;
+    if (!mouse_cell(half, &x, &y)) return;
+    Placement p = selected_at(g, x, y);
     Army trial = *a;
     int ok = army_add(r, &trial, p);
-    int size = UNIT_DEFS[p.type].size, left = half == TEAM_RED ? p.x : MIRROR_X(p.x + size - 1);
-    DrawRectangleLines(left * TILE, (p.y - size + 1) * TILE, size * TILE, size * TILE, ok ? WHITE : (Color){ 255, 80, 80, 255 });
+    Rectangle box = placement_rect(p, half);
+    DrawRectangleLines((int)box.x, (int)box.y, (int)box.width, (int)box.height, ok ? WHITE : (Color){ 255, 80, 80, 255 });
     if (ok) draw_placement(p, half, col);
 }
 
-void draw_picker(const Game *g, int y)
+static int units_left(const Rules *r, const Army *a, UnitType t)
+{
+    int left = r->stock[t];
+    for (int i = 0; i < a->n; i++) left -= a->p[i].type == t;
+    return left;
+}
+
+void draw_picker(const Game *g, const Rules *r, const Army *a, int y)
 {
     int x = 8;
     for (UnitType t = 0; t < U_TYPES; t++) {
         const UnitDef *d = &UNIT_DEFS[t];
-        const char *label = TextFormat("[%d] %s %dpt %dhp %ddmg", t + 1, d->name, d->cost, d->hp, d->dmg);
+        if (!on_offer(r, t)) continue;
+        const char *label = r->stock ? TextFormat("[%d] %s  %d left", t + 1, d->name, units_left(r, a, t))
+                                     : TextFormat("[%d] %s %dpt %dhp %ddmg", t + 1, d->name, d->cost, d->hp, d->dmg);
         DrawText(label, x, y, 14, t == g->sel ? YELLOW : LIGHTGRAY);
         x += MeasureText(label, 14) + 14;
     }

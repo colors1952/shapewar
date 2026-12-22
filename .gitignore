@@ -5,3 +5,5 @@ shapetest-asan
 third_party/
 shapewar.cfg
 shapetest.cfg
+shapewar.sav*
+shapetest.sav*

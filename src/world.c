@@ -23,7 +23,11 @@ const UnitDef UNIT_DEFS[U_TYPES] = {
     { "Catapult",  6,  190,  90, 65,   4,   FIX * 11,   FIX * 6, 60,   FIX * 5/8, 220, 2,    0,     GOAL_NEAREST },  /* siege    */
 };
 
-const char *MAP_NAMES[NUM_MAPS] = { "Meadow", "River", "Fortress", "Plains" };
+int hits_to_kill(const UnitDef *by, const UnitDef *target) { return (target->hp + by->dmg - 1) / by->dmg; }
+
+const char *MAP_NAMES[NUM_MAPS] = {
+    [MAP_MEADOW] = "Meadow", [MAP_RIVER] = "River", [MAP_FORTRESS] = "Fortress", [MAP_PLAINS] = "Plains",
+};
 
 /* ------------------------------------------------------------------------ *
  * Map
@@ -78,14 +82,14 @@ static void map_build(Map *m, int id)
 {
     memset(m, 0, sizeof *m);
     switch (id) {
-    case 0: /* Meadow: open, a few woods, a pond, a small building cluster */
+    case MAP_MEADOW: /* open, a few woods, a pond, a small building cluster */
         fillm(m, 6, 3, 9, 6, T_FOREST);
         fillm(m, 4, 17, 8, 20, T_FOREST);
         fillm(m, 13, 8, 15, 15, T_FOREST);
         fillm(m, 9, 10, 10, 12, T_WATER);
         fill (m, 18, 10, 21, 13, T_BUILDING);
         break;
-    case 1: /* River: only two crossings, forests guard the banks */
+    case MAP_RIVER: /* only two crossings, forests guard the banks */
         fill (m, 19, 0, 20, MAP_H - 1, T_WATER);
         fill (m, 19, 5, 20, 6, T_GRASS);
         fill (m, 19, 17, 20, 18, T_GRASS);
@@ -94,7 +98,7 @@ static void map_build(Map *m, int id)
         fillm(m, 12, 9, 14, 14, T_BUILDING);
         fillm(m, 6, 8, 8, 15, T_FOREST);
         break;
-    case 2: /* Fortress: a wall down the middle with one gate */
+    case MAP_FORTRESS: /* a wall down the middle with one gate */
         fill (m, 19, 0, 20, 8, T_BUILDING);
         fill (m, 19, 15, 20, 23, T_BUILDING);
         fillm(m, 12, 9, 14, 14, T_FOREST);
@@ -103,7 +107,7 @@ static void map_build(Map *m, int id)
         fillm(m, 15, 3, 16, 6, T_FOREST);
         fillm(m, 15, 17, 16, 20, T_FOREST);
         break;
-    case 3: /* Plains: open grass, nothing else */
+    case MAP_PLAINS: /* open grass, nothing else */
         break;
     }
     for (Team team = TEAM_RED; team <= TEAM_BLUE; team++)
@@ -178,11 +182,13 @@ const char *army_validate(const Rules *r, const Army *a)
 {
     const Map *m = map_get(r->mapid);
     uint8_t taken[MAP_H][HALF_W] = { { 0 } };
+    int used[U_TYPES] = { 0 };
     if (a->n <= 0)         return "army has no units";
     if (a->n > MAX_PLACED) return "too many units";
     for (int i = 0; i < a->n; i++) {
         const Placement *p = &a->p[i];
         if (p->type >= U_TYPES)                 return "unknown unit type";
+        if (r->stock && ++used[p->type] > r->stock[p->type]) return "more units than you own";
         const char *err = take_tiles(m, *p, taken);
         if (err)                                return err;
         if (p->goal != GOAL_NEAREST && p->goal != UNIT_DEFS[p->type].goal) return "unit can't follow its order";
@@ -211,14 +217,19 @@ int army_add(const Rules *r, Army *a, Placement p)
     return 1;
 }
 
-void army_remove_at(Army *a, int x, int y)
+int army_at(const Army *a, int x, int y)
 {
     for (int i = 0; i < a->n; i++)
-        if (place_covers(a->p[i], x, y)) {
-            memmove(&a->p[i], &a->p[i + 1], (size_t)(a->n - i - 1) * sizeof a->p[0]);
-            a->n--;
-            return;
-        }
+        if (place_covers(a->p[i], x, y)) return i;
+    return -1;
+}
+
+void army_remove_at(Army *a, int x, int y)
+{
+    int i = army_at(a, x, y);
+    if (i < 0) return;
+    memmove(&a->p[i], &a->p[i + 1], (size_t)(a->n - i - 1) * sizeof a->p[0]);
+    a->n--;
 }
 
 int army_refit(const Rules *r, Army *a)

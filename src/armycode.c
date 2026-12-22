@@ -234,7 +234,7 @@ static unsigned checksum(const uint8_t *sym, int n)
 
 int army_encode(const Army *a, int mapid, char *out, size_t cap)
 {
-    if (mapid < 0 || mapid >= NUM_MAPS || army_validate(&(Rules){ mapid, NO_BUDGET }, a)) return 0;
+    if (mapid < 0 || mapid >= NUM_MAPS || army_validate(&(Rules){ .mapid = mapid, .budget = NO_BUDGET }, a)) return 0;
     Grid grid = { { { 0 } } };
     int count[U_TYPES] = { 0 };
     for (int i = 0; i < a->n; i++) {
@@ -314,5 +314,5 @@ const char *army_import(const char *text, int budget, int *mapid, Army *a)
 {
     const char *err = army_decode(text, mapid, a);
     if (err) return err;
-    return army_validate(&(Rules){ *mapid, budget }, a);
+    return army_validate(&(Rules){ .mapid = *mapid, .budget = budget }, a);
 }

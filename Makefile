@@ -5,10 +5,11 @@
 #   make shapewar.exe -> Windows build, cross-compiled with mingw-w64 (own raylib copy)
 CC      ?= cc
 CFLAGS  ?= -O2 -std=c11 -Wall -Wextra
-CORE     = src/world.c src/sim.c src/armycode.c src/lobby.c src/settings.c
-HEADERS  = src/world.h src/sim.h src/armycode.h src/lobby.h src/settings.h src/rng.h
-GAME     = src/main.c src/menu.c src/place.c src/sandbox.c src/fight.c src/board.c src/draw.c $(CORE)
-GAME_HEADERS = src/game.h src/board.h src/draw.h $(HEADERS)
+CORE     = src/world.c src/sim.c src/armycode.c src/lobby.c src/settings.c src/campaign.c
+HEADERS  = src/world.h src/sim.h src/armycode.h src/lobby.h src/settings.h src/campaign.h src/rng.h
+TESTS    = src/test.c src/test_campaign.c
+GAME     = src/main.c src/menu.c src/place.c src/sandbox.c src/home.c src/levels.c src/fight.c src/board.c src/card.c src/draw.c $(CORE)
+GAME_HEADERS = src/game.h src/board.h src/card.h src/draw.h $(HEADERS)
 
 RAYLIB_VER  = 5.5
 RAYLIB_URL  = https://github.com/raysan5/raylib.git
@@ -53,14 +54,14 @@ $(WIN_RAYLIB_LIB):
 	$(MAKE) -C $(WIN_RAYLIB_DIR)/src PLATFORM=PLATFORM_DESKTOP OS=Windows_NT PLATFORM_SHELL=sh \
 		CC=$(WIN_CC) AR=x86_64-w64-mingw32-ar
 
-shapetest: src/test.c $(CORE) $(HEADERS)
-	$(CC) $(CFLAGS) -o $@ src/test.c $(CORE)
+shapetest: $(TESTS) src/test.h $(CORE) $(HEADERS)
+	$(CC) $(CFLAGS) -o $@ $(TESTS) $(CORE)
 
 test: shapetest
 	./shapetest
 
-shapetest-asan: src/test.c $(CORE) $(HEADERS)
-	$(CC) $(CFLAGS) -g -fsanitize=address,undefined -fno-sanitize-recover=all -o $@ src/test.c $(CORE)
+shapetest-asan: $(TESTS) src/test.h $(CORE) $(HEADERS)
+	$(CC) $(CFLAGS) -g -fsanitize=address,undefined -fno-sanitize-recover=all -o $@ $(TESTS) $(CORE)
 
 test-asan: shapetest-asan
 	./shapetest-asan

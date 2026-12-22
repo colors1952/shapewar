@@ -1,6 +1,7 @@
 /*
  * sim.c - the deterministic battle. Integer-only; see sim.h.
- * Static rules (unit stats, maps, army legality) live in world.c.
+ * Static rules (normal unit stats, maps, army legality) live in world.c; a
+ * fight reads unit stats only through sim_def.
  *
  * One tick:  prey -> flow fields -> cooldowns -> plan every unit (reads only)
  *            -> apply attacks -> apply moves -> projectiles -> separation
@@ -73,13 +74,15 @@ static int tile_x(int32_t x)
 
 typedef struct { int x, y; } Cell;
 
+const UnitDef *sim_def(const Sim *s, const Unit *u) { return &s->stats[u->team][u->type]; }
+
 /* the home tile (see map_step_ok) of u's body if its centre were at (x,y) */
-static Cell home_at(const Unit *u, int32_t x, int32_t y)
+static Cell home_at(const Sim *s, const Unit *u, int32_t x, int32_t y)
 {
-    int32_t off = (UNIT_DEFS[u->type].size - 1) * FIX / 2;
+    int32_t off = (sim_def(s, u)->size - 1) * FIX / 2;
     return (Cell){ tile_x(x - off * facing(u->team)), TILE_OF(y + off) };
 }
-static Cell home_of(const Unit *u) { return home_at(u, u->x, u->y); }
+static Cell home_of(const Sim *s, const Unit *u) { return home_at(s, u, u->x, u->y); }
 
 /* map_step_ok for a step of at most one tile from a home on the map, from the cache */
 static int step_ok(const Sim *s, Team team, int size, Cell home, int dx, int dy)
@@ -92,8 +95,8 @@ static int step_ok(const Sim *s, Team team, int size, Cell home, int dx, int dy)
 static int move_ok(const Sim *s, const Unit *u, int32_t x, int32_t y)
 {
     if (!on_map(x, y)) return 0;
-    Cell from = home_of(u), to = home_at(u, x, y);
-    return map_step_ok(s->map, u->team, UNIT_DEFS[u->type].size, from.x, from.y, to.x - from.x, to.y - from.y);
+    Cell from = home_of(s, u), to = home_at(s, u, x, y);
+    return map_step_ok(s->map, u->team, sim_def(s, u)->size, from.x, from.y, to.x - from.x, to.y - from.y);
 }
 
 /* A unit that `team` may target. Units killed this tick stay targetable until
@@ -108,7 +111,7 @@ static int is_quarry(const Sim *s, Goal goal, const Unit *e)
 {
     switch (goal) {
     case GOAL_NEAREST: return 1;
-    case GOAL_FLANK:   return UNIT_DEFS[e->type].flank_rank == s->prey[!e->team];
+    case GOAL_FLANK:   return sim_def(s, e)->flank_rank == s->prey[!e->team];
     case GOAL_COUNT:   break;
     }
     assert(!"unknown goal");
@@ -130,34 +133,38 @@ static int cmp_body(const Unit *a, const Unit *b)
 static int proj_life(const UnitDef *d) { return (d->range + FIX) / d->proj_speed + 1; }
 
 /* squared distance within which an arrow hits e */
-static int64_t hit_r2(const Unit *e)
+static int64_t hit_r2(const Sim *s, const Unit *e)
 {
-    int64_t r = UNIT_DEFS[e->type].radius + HIT_SLOP;
+    int64_t r = sim_def(s, e)->radius + HIT_SLOP;
     return r * r;
 }
 
-/* Must fit MAX_PROJ: when slots run out, whoever asks first (red, by index)
- * would get them. test.c checks it, whatever the build flags. */
-int sim_max_shots(void)
+/* Both teams' together must fit MAX_PROJ: when slots run out, whoever asks
+ * first (red, by index) would get them. test.c checks it for the normal stats,
+ * whatever the build flags. */
+int sim_max_shots(const UnitDef stats[U_TYPES])
 {
     int most = 0;                      /* shots one unit can have in flight */
     for (int t = 0; t < U_TYPES; t++) {
-        const UnitDef *d = &UNIT_DEFS[t];
+        const UnitDef *d = &stats[t];
         if (!d->proj_speed) continue;
         int n = (proj_life(d) + d->cooldown - 1) / d->cooldown;
         if (n > most) most = n;
     }
-    return 2 * MAX_PLACED * most;
+    return MAX_PLACED * most;
 }
 
 /* ------------------------------------------------------------------------ *
  * Init
  * ------------------------------------------------------------------------ */
-void sim_init(Sim *s, int mapid, const Army *red, const Army *blue)
+void sim_init(Sim *s, int mapid, const Army *red, const Army *blue,
+              const UnitDef red_stats[U_TYPES], const UnitDef blue_stats[U_TYPES])
 {
-    assert(sim_max_shots() <= MAX_PROJ);
+    assert(sim_max_shots(red_stats) + sim_max_shots(blue_stats) <= MAX_PROJ);
     memset(s, 0, sizeof *s);
     s->map = map_get(mapid);
+    memcpy(s->stats[TEAM_RED], red_stats, sizeof s->stats[TEAM_RED]);
+    memcpy(s->stats[TEAM_BLUE], blue_stats, sizeof s->stats[TEAM_BLUE]);
     s->outcome = OUTCOME_RUNNING;
     const Army *src[2] = { red, blue };
     for (int t = 0; t < 2; t++)
@@ -167,7 +174,7 @@ void sim_init(Sim *s, int mapid, const Army *red, const Army *blue)
             u->type  = p->type;
             u->goal  = p->goal;
             u->team  = (uint8_t)t;
-            u->hp    = (int16_t)UNIT_DEFS[u->type].hp;
+            u->hp    = (int16_t)sim_def(s, u)->hp;
             int32_t x = place_center_x(*p);
             u->x     = t == TEAM_BLUE ? MAP_W * FIX - x : x;                 /* own frame -> map */
             u->y     = place_center_y(*p);
@@ -243,7 +250,7 @@ static void compute_flows(Sim *s, Team team)
     for (int i = 0; i < s->nu; i++) {
         const Unit *u = &s->u[i];
         if (!u->alive || u->team != team) continue;
-        int size = UNIT_DEFS[u->type].size;
+        int size = sim_def(s, u)->size;
         used[u->goal][size - 1] = used[GOAL_NEAREST][size - 1] = 1;
     }
     for (Goal g = 0; g < GOAL_COUNT; g++)
@@ -257,7 +264,7 @@ static int update_prey(Sim *s, Team team)
 {
     int lowest = INT_MAX, was = s->prey[team];
     for (int i = 0; i < s->nu; i++) {
-        int rank = UNIT_DEFS[s->u[i].type].flank_rank;
+        int rank = sim_def(s, &s->u[i])->flank_rank;
         if (is_foe(team, &s->u[i]) && rank < lowest) lowest = rank;
     }
     s->prey[team] = lowest;
@@ -266,9 +273,9 @@ static int update_prey(Sim *s, Team team)
 
 /* The shot u fires at tg, before its first tick of flight. A boulder is timed to
  * land where tg stands now. */
-static Proj shot_at(const Unit *u, const Unit *tg)
+static Proj shot_at(const Sim *s, const Unit *u, const Unit *tg)
 {
-    const UnitDef *d = &UNIT_DEFS[u->type];
+    const UnitDef *d = sim_def(s, u);
     int64_t dx = tg->x - u->x, dy = tg->y - u->y, dist = len(dx, dy);
     Proj p = {
         .x = u->x, .y = u->y, .dmg = (int16_t)d->dmg, .life = (int16_t)proj_life(d),
@@ -312,12 +319,12 @@ static Flight shot_fly(const Sim *s, Proj *p)
  * shot_fly, so an approved shot never ends in terrain. */
 static int shot_lands(const Sim *s, const Unit *u, const Unit *tg)
 {
-    int64_t min = UNIT_DEFS[u->type].min_range;
+    int64_t min = sim_def(s, u)->min_range;
     if (dist2(tg->x - u->x, tg->y - u->y) < min * min) return 0;
-    Proj p = shot_at(u, tg);
+    Proj p = shot_at(s, u, tg);
     Flight f;
     while ((f = shot_fly(s, &p)) == SHOT_FLIES)
-        if (!p.splash && dist2(tg->x - p.x, tg->y - p.y) <= hit_r2(tg)) return 1;
+        if (!p.splash && dist2(tg->x - p.x, tg->y - p.y) <= hit_r2(s, tg)) return 1;
     return p.splash && f == SHOT_SPENT;
 }
 
@@ -352,7 +359,7 @@ static int find_foe(const Sim *s, const Unit *u, Goal goal, int64_t reach, int n
         const Unit *e = &s->u[j];
         if (!is_foe(u->team, e) || !is_quarry(s, goal, e)) continue;
         int64_t d2 = dist2(e->x - u->x, e->y - u->y);
-        int64_t r = reach + (UNIT_DEFS[e->type].size - 1) * FIX / 2;
+        int64_t r = reach + (sim_def(s, e)->size - 1) * FIX / 2;
         if (d2 > r * r || !prefer_foe(s, u->team, j, d2, best, bd)) continue;
         if (need_los && !shot_lands(s, u, e)) continue;
         best = j; bd = d2;
@@ -363,7 +370,7 @@ static int find_foe(const Sim *s, const Unit *u, Goal goal, int64_t reach, int n
 /* u's step toward (gx,gy); stays put if blocked */
 static void step_toward(const Sim *s, const Unit *u, Plan *p, int32_t gx, int32_t gy)
 {
-    int speed = UNIT_DEFS[u->type].speed;
+    int speed = sim_def(s, u)->speed;
     int64_t dx = gx - u->x, dy = gy - u->y, d = len(dx, dy);
     int32_t nx = gx, ny = gy;
     if (d > speed) {
@@ -378,14 +385,14 @@ static void step_toward(const Sim *s, const Unit *u, Plan *p, int32_t gx, int32_
  * it, else the nearest. */
 static Goal goal_of(const Sim *s, const Unit *u)
 {
-    Cell home = home_of(u);
-    int reachable = s->flow[u->team][u->goal][UNIT_DEFS[u->type].size - 1][home.y][home.x] != INF16;
+    Cell home = home_of(s, u);
+    int reachable = s->flow[u->team][u->goal][sim_def(s, u)->size - 1][home.y][home.x] != INF16;
     return reachable ? (Goal)u->goal : GOAL_NEAREST;
 }
 
 int sim_foe_in_reach(const Sim *s, const Unit *u)
 {
-    const UnitDef *d = &UNIT_DEFS[u->type];
+    const UnitDef *d = sim_def(s, u);
     int64_t reach = d->range;
     int need_los = d->proj_speed > 0;
     if (goal_of(s, u) == GOAL_FLANK) {
@@ -398,7 +405,7 @@ int sim_foe_in_reach(const Sim *s, const Unit *u)
 
 static Plan plan_unit(const Sim *s, const Unit *u)
 {
-    const UnitDef *d = &UNIT_DEFS[u->type];
+    const UnitDef *d = sim_def(s, u);
     Plan p = { -1, u->x, u->y };
 
     int target = sim_foe_in_reach(s, u);
@@ -411,7 +418,7 @@ static Plan plan_unit(const Sim *s, const Unit *u)
     if (d->min_range && find_foe(s, u, GOAL_NEAREST, d->min_range, 0) >= 0) return p;
 
     /* otherwise walk downhill on the flow field of the foes it marches on */
-    Cell home = home_of(u), to = home;
+    Cell home = home_of(s, u), to = home;
     Goal goal = goal_of(s, u);
     const uint16_t (*flow)[MAP_W] = s->flow[u->team][goal][d->size - 1];
     uint16_t cur = flow[home.y][home.x];
@@ -440,8 +447,8 @@ static Plan plan_unit(const Sim *s, const Unit *u)
 static void fire(Sim *s, const Unit *u, const Unit *tg)
 {
     int i = 0;
-    while (s->pr[i].alive) i++;     /* never full: sim_max_shots() <= MAX_PROJ */
-    s->pr[i] = shot_at(u, tg);
+    while (s->pr[i].alive) i++;     /* never full: see sim_max_shots */
+    s->pr[i] = shot_at(s, u, tg);
 }
 
 /* Attacks first, while every unit still stands where the plans saw it. */
@@ -450,7 +457,7 @@ static void apply_plans(Sim *s, const Plan *plan)
     for (int i = 0; i < s->nu; i++) {
         Unit *u = &s->u[i];
         if (!u->alive || plan[i].attack < 0) continue;
-        const UnitDef *d = &UNIT_DEFS[u->type];
+        const UnitDef *d = sim_def(s, u);
         Unit *tg = &s->u[plan[i].attack];
         if (d->proj_speed > 0) fire(s, u, tg);
         else tg->hp -= (int16_t)d->dmg;
@@ -469,7 +476,7 @@ static int arrow_victim(const Sim *s, const Proj *p)
         const Unit *e = &s->u[j];
         if (!is_foe(p->team, e)) continue;
         int64_t d2 = dist2(e->x - p->x, e->y - p->y);
-        if (d2 <= hit_r2(e) && prefer_foe(s, p->team, j, d2, hit, bd)) { hit = j; bd = d2; }
+        if (d2 <= hit_r2(s, e) && prefer_foe(s, p->team, j, d2, hit, bd)) { hit = j; bd = d2; }
     }
     return hit;
 }
@@ -479,7 +486,7 @@ static void land_boulder(const Sim *s, const Proj *p, int hurt[MAX_UNITS])
 {
     for (int j = 0; j < s->nu; j++) {
         const Unit *e = &s->u[j];
-        int64_t r = p->splash + UNIT_DEFS[e->type].radius;
+        int64_t r = p->splash + sim_def(s, e)->radius;
         if (is_foe(p->team, e) && dist2(e->x - p->x, e->y - p->y) <= r * r) hurt[j] += p->dmg;
     }
 }
@@ -516,7 +523,7 @@ static void separate(Sim *s)
         for (int j = i + 1; j < s->nu; j++) {
             const Unit *b = &s->u[j];
             if (!b->alive) continue;
-            int64_t min = UNIT_DEFS[a->type].radius + UNIT_DEFS[b->type].radius;
+            int64_t min = sim_def(s, a)->radius + sim_def(s, b)->radius;
             int64_t dx = b->x - a->x, dy = b->y - a->y, d2 = dist2(dx, dy);
             if (d2 >= min * min) continue;
             int64_t d = isqrt64((uint64_t)d2);
@@ -580,9 +587,9 @@ static uint32_t fnv_mix(uint32_t h, int32_t v) { return (h ^ (uint32_t)v) * 1677
 
 /* FNV-1a over all state that changes during a fight, except the cached flow
  * fields (recomputed every FLOW_EVERY ticks) and prey (read off the units);
- * type, team, goal and map are fixed by sim_init. Arrows are summed rather
- * than chained: which slot an arrow sits in depends on firing order, not on the
- * game state, so the slot must not change the checksum. */
+ * type, team, goal, map and stats are fixed by sim_init. Arrows are summed
+ * rather than chained: which slot an arrow sits in depends on firing order, not
+ * on the game state, so the slot must not change the checksum. */
 uint32_t sim_checksum(const Sim *s)
 {
     uint32_t h = 2166136261u, arrows = 0;

@@ -1,4 +1,5 @@
 /* Headless tests: no graphics needed.  `make test` */
+#include "test.h"
 #include "sim.h"
 #include "armycode.h"
 #include "lobby.h"
@@ -8,13 +9,11 @@
 #include <string.h>
 
 static int fail;
-static int check(int ok, int line, const char *what)
+int check(int ok, const char *file, int line, const char *what)
 {
-    if (!ok) { printf("FAIL line %d: %s\n", line, what); fail = 1; }
+    if (!ok) { printf("FAIL %s:%d: %s\n", file, line, what); fail = 1; }
     return ok;
 }
-/* evaluates to whether c held, so a test can stop when the rest depends on it */
-#define CHECK(c) check(!!(c), __LINE__, #c)
 
 static uint32_t rng = 12345;
 
@@ -26,11 +25,10 @@ static Sim run(Sim s)
 
 static int same_army(Army a, Army b) { return army_cmp(&a, &b) == 0; }
 
-static Rules multiplayer(int map) { return (Rules){ map, MULTIPLAYER_BUDGET }; }
-static Rules any_budget(int map)  { return (Rules){ map, NO_BUDGET }; }
+static Rules multiplayer(int map) { return (Rules){ .mapid = map, .budget = MULTIPLAYER_BUDGET }; }
+static Rules any_budget(int map)  { return (Rules){ .mapid = map, .budget = NO_BUDGET }; }
 
-/* a unit with its type's default order */
-static Placement unit_at(UnitType type, int x, int y)
+Placement unit_at(UnitType type, int x, int y)
 {
     return (Placement){ (uint8_t)type, (uint8_t)x, (uint8_t)y, (uint8_t)UNIT_DEFS[type].goal };
 }
@@ -189,7 +187,7 @@ static void test_sides_mirror_exactly(void)
         for (int i = 0; i < 60; i++) {
             Rules r = any_budget(map);
             Army a = army_random(&r, &rng);
-            Sim s; sim_init(&s, map, &a, &a);
+            Sim s; sim_init(&s, map, &a, &a, UNIT_DEFS, UNIT_DEFS);
             int ok = mirrored(&s);
             while (ok && s.outcome == OUTCOME_RUNNING) { sim_step(&s); ok = mirrored(&s); }
             if (!ok) printf("map %d army %d: symmetry lost at tick %d\n", map, i, s.tick);
@@ -296,27 +294,27 @@ static void test_unit_order_irrelevant(void)
         for (int i = 0; i < 15; i++) {
             Rules r = any_budget(map);
             Army a = army_random(&r, &rng), b = army_random(&r, &rng);
-            Sim s; sim_init(&s, map, &a, &b);
+            Sim s; sim_init(&s, map, &a, &b, UNIT_DEFS, UNIT_DEFS);
             CHECK(order_free(s, a.n, MAX_TICKS));
         }
 
     /* a circle with two foes equally far away in its row (Meadow row 1 is open) */
     Army one = { .n = 1, .p = { unit_at(U_CIRCLE, 10, 1) } };
     Army two = { .n = 2, .p = { unit_at(U_CIRCLE, 0, 1), unit_at(U_SQUARE, 1, 1) } };
-    Sim s; sim_init(&s, 0, &one, &two);
+    Sim s; sim_init(&s, 0, &one, &two, UNIT_DEFS, UNIT_DEFS);
     s.u[1].x = s.u[0].x - 200; s.u[2].x = s.u[0].x + 200;
     CHECK(order_free(s, 1, 1));
 
     /* two teammates on the very same spot (same type: they move alike) */
     Army pair = { .n = 2, .p = { unit_at(U_CIRCLE, 0, 1), unit_at(U_CIRCLE, 1, 1) } };
-    sim_init(&s, 0, &one, &pair);
+    sim_init(&s, 0, &one, &pair, UNIT_DEFS, UNIT_DEFS);
     s.u[1].x = s.u[2].x = s.u[0].x + 2 * FIX;
     s.u[2].hp = 30;
     CHECK(order_free(s, 1, 1));
 
     /* two stacked foes with different hp, two arrows landing on them this tick:
      * both pick from the same hp, so both hit the weaker one */
-    sim_init(&s, 0, &one, &pair);
+    sim_init(&s, 0, &one, &pair, UNIT_DEFS, UNIT_DEFS);
     s.u[2].x = s.u[1].x; s.u[2].hp = 50;
     Proj arrow = { .x = s.u[1].x, .y = s.u[1].y, .vx = 1, .dmg = 9, .life = 10, .alive = 1 };
     s.pr[0] = s.pr[1] = arrow;
@@ -331,10 +329,41 @@ static void test_pike_outreaches_sword(void)
 {
     Army sword = { .n = 1, .p = { unit_at(U_CIRCLE, 10, 1) } };
     Army pike  = { .n = 1, .p = { unit_at(U_SQUARE, 10, 1) } };
-    Sim s; sim_init(&s, 0, &sword, &pike);
+    Sim s; sim_init(&s, 0, &sword, &pike, UNIT_DEFS, UNIT_DEFS);
     const int full_sword = s.u[0].hp, full_pike = s.u[1].hp;
     while (s.outcome == OUTCOME_RUNNING && s.u[0].hp == full_sword && s.u[1].hp == full_pike) sim_step(&s);
     CHECK(s.u[0].hp < full_sword && s.u[1].hp == full_pike);
+}
+
+/* Meadow, row 1 is open. */
+static int hits_to_kill_circle(const UnitDef red_stats[U_TYPES])
+{
+    Army sword = { .n = 1, .p = { unit_at(U_CIRCLE, 10, 1) } };
+    Sim s; sim_init(&s, 0, &sword, &sword, red_stats, UNIT_DEFS);
+    int hits = 0;
+    while (s.outcome == OUTCOME_RUNNING) {
+        const int hp = s.u[1].hp;
+        sim_step(&s);
+        hits += s.u[1].hp < hp;
+    }
+    CHECK(!s.u[1].alive);
+    return hits;
+}
+
+/* Only the side given better stats fights with them. */
+static void test_stats_per_team(void)
+{
+    UnitDef sharp[U_TYPES];
+    memcpy(sharp, UNIT_DEFS, sizeof sharp);
+    sharp[U_CIRCLE].dmg++;
+    CHECK(hits_to_kill_circle(UNIT_DEFS) == 8);
+    CHECK(hits_to_kill_circle(sharp) == 7);
+
+    Army sword = { .n = 1, .p = { unit_at(U_CIRCLE, 10, 1) } };
+    Sim s; sim_init(&s, 0, &sword, &sword, sharp, UNIT_DEFS);
+    CHECK(run(s).outcome == OUTCOME_RED_WINS);
+    sim_init(&s, 0, &sword, &sword, UNIT_DEFS, sharp);
+    CHECK(run(s).outcome == OUTCOME_BLUE_WINS);
 }
 
 /* Cavalry rides past the sword that starts nearer for the archer; with no
@@ -343,7 +372,7 @@ static void test_cavalry_hunts_archers(void)
 {
     Army rider = { .n = 1, .p = { unit_at(U_DART, 10, 1) } };
     Army foes  = { .n = 2, .p = { unit_at(U_CIRCLE, 10, 1), unit_at(U_TRIANGLE, 10, 20) } };
-    Sim s; sim_init(&s, 0, &rider, &foes);
+    Sim s; sim_init(&s, 0, &rider, &foes, UNIT_DEFS, UNIT_DEFS);
     const int full_sword = s.u[1].hp;
     while (s.outcome == OUTCOME_RUNNING && s.u[2].alive) sim_step(&s);
     CHECK(s.u[0].alive && s.u[1].hp == full_sword);
@@ -357,7 +386,7 @@ static void test_cavalry_skips_unreachable_archers(void)
 {
     Army rider = { .n = 1, .p = { unit_at(U_DART, 10, 1) } };
     Army foes  = { .n = 2, .p = { unit_at(U_CIRCLE, 10, 1), unit_at(U_TRIANGLE, 19, 11) } };
-    Sim s; sim_init(&s, 0, &rider, &foes);
+    Sim s; sim_init(&s, 0, &rider, &foes, UNIT_DEFS, UNIT_DEFS);
     CHECK(TILE_OF(s.u[2].x) == 20 && TILE_OF(s.u[2].y) == 11);
     for (int dy = -1; dy <= 1; dy++)
         for (int dx = -1; dx <= 1; dx++) CHECK(tile_blocks_move(s.map->t[11 + dy][20 + dx]));
@@ -365,8 +394,6 @@ static void test_cavalry_skips_unreachable_archers(void)
     for (int t = 0; t < 10; t++) sim_step(&s);
     CHECK(s.u[0].x > start);
 }
-
-enum { PLAINS = 3 };   /* the map with nothing in the way */
 
 /* Flanking units hunt archers and catapults first, then the other types in turn,
  * moving on as each dies out. */
@@ -376,7 +403,7 @@ static void test_flank_order(void)
     Army rider = { .n = 1, .p = { unit_at(U_DART, 0, 0) } };
     Army foes = { .n = U_TYPES };
     for (int t = 0; t < U_TYPES; t++) foes.p[t] = unit_at(t, 0, 2 + 5 * t);
-    Sim s; sim_init(&s, PLAINS, &rider, &foes);
+    Sim s; sim_init(&s, MAP_PLAINS, &rider, &foes, UNIT_DEFS, UNIT_DEFS);
     for (int k = 0; k < U_TYPES; k++) {
         sim_step(&s);
         CHECK(s.prey[TEAM_RED] == UNIT_DEFS[HUNTED[k]].flank_rank);
@@ -392,7 +419,7 @@ static void test_flanker_picks_nearer_prey(void)
     for (int near = 0; near < 2; near++) {
         Army rider = { .n = 1, .p = { unit_at(U_DART, 10, 12) } };
         Army foes = { .n = 2, .p = { unit_at(PREY[near], 12, 5), unit_at(PREY[!near], 2, 19) } };
-        Sim s; sim_init(&s, PLAINS, &rider, &foes);
+        Sim s; sim_init(&s, MAP_PLAINS, &rider, &foes, UNIT_DEFS, UNIT_DEFS);
         const int full_near = s.u[1].hp, full_far = s.u[2].hp;
         while (s.outcome == OUTCOME_RUNNING && s.u[1].hp == full_near && s.u[2].hp == full_far) sim_step(&s);
         CHECK(s.u[1].hp < full_near && s.u[2].hp == full_far);
@@ -408,7 +435,7 @@ static void test_dart_orders(void)
         Army rider = { .n = 1, .p = { unit_at(U_DART, 10, 12) } };
         rider.p[0].goal = (uint8_t)goal;
         Army foes = { .n = 2, .p = { unit_at(U_TRIANGLE, 6, 12), unit_at(U_SQUARE, 14, 12) } };
-        Sim s; sim_init(&s, PLAINS, &rider, &foes);
+        Sim s; sim_init(&s, MAP_PLAINS, &rider, &foes, UNIT_DEFS, UNIT_DEFS);
         const Unit *dart = &s.u[0], *archer = &s.u[1], *pike = &s.u[2];
         const int32_t row = dart->y;
         const int full_archer = archer->hp, full_pike = pike->hp;
@@ -427,7 +454,7 @@ static void test_flanker_fights_close_foes(void)
 {
     Army rider = { .n = 1, .p = { unit_at(U_DART, 10, 12) } };
     Army foes = { .n = 2, .p = { unit_at(U_TRIANGLE, 0, 1), unit_at(U_CIRCLE, 9, 12) } };
-    Sim s; sim_init(&s, PLAINS, &rider, &foes);
+    Sim s; sim_init(&s, MAP_PLAINS, &rider, &foes, UNIT_DEFS, UNIT_DEFS);
     sim_step(&s);
     s.u[2].y = s.u[0].y;
     s.u[2].x = s.u[0].x + FIX;
@@ -449,12 +476,12 @@ static void test_code_carries_orders(void)
     const Army *armies[] = { &flank, &charge };
     for (int i = 0; i < 2; i++) {
         char h[CODE_BUF]; int mid; Army out;
-        CHECK(army_encode(armies[i], PLAINS, h, sizeof h) > 0);
+        CHECK(army_encode(armies[i], MAP_PLAINS, h, sizeof h) > 0);
         CHECK(!army_import(h, NO_BUDGET, &mid, &out) && same_army(out, *armies[i]));
     }
     Army sword = { .n = 1, .p = { unit_at(U_CIRCLE, 5, 5) } };
     sword.p[0].goal = GOAL_FLANK;
-    CHECK(army_validate(&(Rules){ PLAINS, NO_BUDGET }, &sword) != NULL);
+    CHECK(army_validate(&(Rules){ .mapid = MAP_PLAINS, .budget = NO_BUDGET }, &sword) != NULL);
 }
 
 /* The balance the units are meant to have: who beats whom when both sides
@@ -488,7 +515,7 @@ static void test_matchups(void)
         printf("%2d %-8s > %2d %-8s ", red.n, w->name, blue.n, l->name);
         int upsets = 0;
         for (int map = 0; map < NUM_MAPS; map++) {
-            Sim s; sim_init(&s, map, &red, &blue);
+            Sim s; sim_init(&s, map, &red, &blue, UNIT_DEFS, UNIT_DEFS);
             s = run(s);
             int left[2] = { 0 };
             for (int k = 0; k < s.nu; k++) left[s.u[k].team] += s.u[k].alive;
@@ -514,7 +541,7 @@ static void test_no_corner_cutting(void)
 {
     Army red = { .n = 2, .p = { unit_at(U_SQUARE, 0, 1), unit_at(U_SQUARE, 1, 1) } };
     Army blue = { .n = 1, .p = { unit_at(U_CIRCLE, 0, 1) } };
-    Sim s; sim_init(&s, 0, &red, &blue);
+    Sim s; sim_init(&s, 0, &red, &blue, UNIT_DEFS, UNIT_DEFS);
     CHECK(tile_blocks_move(s.map->t[10][18]));
     s.u[0].x = 18 * FIX - 20; s.u[0].y = 10 * FIX + 20;
     s.u[1].x = s.u[0].x - 30; s.u[1].y = s.u[0].y + 30;
@@ -529,7 +556,7 @@ static void test_no_corner_cutting(void)
 static void test_checksum_covers_state(void)
 {
     Army a = { .n = 1, .p = { unit_at(U_TRIANGLE, 2, 1) } };
-    Sim s; sim_init(&s, 0, &a, &a);
+    Sim s; sim_init(&s, 0, &a, &a, UNIT_DEFS, UNIT_DEFS);
     uint32_t base = sim_checksum(&s);
 
     Sim t = s; t.u[0].cd = 5;
@@ -569,7 +596,7 @@ static void test_old_code_refused(void)
 /* fire() relies on this; the assert in sim_init vanishes under -DNDEBUG, this does not. */
 static void test_arrows_fit(void)
 {
-    CHECK(sim_max_shots() <= MAX_PROJ);
+    CHECK(2 * sim_max_shots(UNIT_DEFS) <= MAX_PROJ);
 }
 
 /* An archer only shoots when its arrow would reach a target that stands still,
@@ -588,7 +615,7 @@ static void test_approved_shots_land(void)
             for (int y = 0; y < MAP_H; y++) for (int x = 0; x < MAP_W; x++) {
                 int dx = (x - tx) * FIX, dy = (y - ty) * FIX;
                 if (tile_blocks_move(m->t[y][x]) || dx * dx + dy * dy > d->range * d->range) continue;
-                Sim s; sim_init(&s, map, &archer, &target);
+                Sim s; sim_init(&s, map, &archer, &target, UNIT_DEFS, UNIT_DEFS);
                 s.u[0].x = TILE_CENTER(x);  s.u[0].y = TILE_CENTER(y);
                 s.u[1].x = TILE_CENTER(tx); s.u[1].y = TILE_CENTER(ty);
                 sim_step(&s);
@@ -638,7 +665,7 @@ static void test_boulders_clear_forest(void)
     Army foe = { .n = 1, .p = { unit_at(U_CIRCLE, 0, 14) } };
     for (int i = 0; i < 2; i++) {
         Army one = { .n = 1, .p = { unit_at(SHOOTERS[i], 11, 14) } };
-        Sim s; sim_init(&s, 0, &one, &foe);
+        Sim s; sim_init(&s, 0, &one, &foe, UNIT_DEFS, UNIT_DEFS);
         CHECK(s.map->t[14][14] == T_FOREST);
         s.u[1].x = s.u[0].x + 7 * FIX;
         CHECK(sim_foe_in_reach(&s, &s.u[0]) == (SHOOTERS[i] == U_CATAPULT ? 1 : -1));
@@ -653,7 +680,7 @@ static void test_boulder_hits_the_ground(void)
     Army pair = { .n = 2, .p = { unit_at(U_SQUARE, 0, 12), unit_at(U_SQUARE, 1, 12) } };
     const int full = UNIT_DEFS[U_SQUARE].hp, hurt = full - UNIT_DEFS[U_CATAPULT].dmg;
     for (int leave = 0; leave < 2; leave++) {
-        Sim s; sim_init(&s, PLAINS, &one, &pair);
+        Sim s; sim_init(&s, MAP_PLAINS, &one, &pair, UNIT_DEFS, UNIT_DEFS);
         for (int i = 1; i < 3; i++) { s.u[i].x = s.u[0].x + 9 * FIX; s.u[i].y = s.u[0].y + (i == 1 ? 0 : FIX); }
         sim_step(&s);
         CHECK(s.pr[0].alive && s.pr[0].splash);
@@ -665,7 +692,7 @@ static void test_boulder_hits_the_ground(void)
         }
         CHECK(s.u[1].hp == (leave ? full : hurt) && s.u[2].hp == (leave ? full : hurt));
     }
-    Sim s; sim_init(&s, PLAINS, &one, &pair);
+    Sim s; sim_init(&s, MAP_PLAINS, &one, &pair, UNIT_DEFS, UNIT_DEFS);
     s.u[1].x = s.u[2].x = s.u[0].x + UNIT_DEFS[U_CATAPULT].min_range - 1;
     s.u[1].y = s.u[2].y = s.u[0].y;
     CHECK(sim_foe_in_reach(&s, &s.u[0]) == -1);
@@ -681,7 +708,7 @@ static void test_catapult_fits_its_path(void)
     Army one = { .n = 1, .p = { unit_at(U_CATAPULT, 0, 12) } };
     Army foe = { .n = 1, .p = { unit_at(U_CIRCLE, 0, 12) } };
     for (int map = 0; map < NUM_MAPS; map++) {
-        Sim s; sim_init(&s, map, &one, &foe);
+        Sim s; sim_init(&s, map, &one, &foe, UNIT_DEFS, UNIT_DEFS);
         const Unit held = s.u[1];
         int dry = 1;
         while (s.outcome == OUTCOME_RUNNING && sim_foe_in_reach(&s, &s.u[0]) < 0) {
@@ -788,6 +815,7 @@ int main(void)
     test_unit_order_irrelevant();
     test_no_corner_cutting();
     test_pike_outreaches_sword();
+    test_stats_per_team();
     test_cavalry_hunts_archers();
     test_cavalry_skips_unreachable_archers();
     test_flank_order();
@@ -806,6 +834,7 @@ int main(void)
     test_approved_shots_land();
     test_decoder_handles_any_code();
     test_settings_survive_restart();
+    test_campaign();
     printf("longest code: %d chars | red wins %d, blue wins %d, draws %d\n",
            longest, wins[OUTCOME_RED_WINS], wins[OUTCOME_BLUE_WINS], wins[OUTCOME_DRAW]);
     puts(fail ? "SOME TESTS FAILED" : "all tests passed");

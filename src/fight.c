@@ -104,7 +104,7 @@ void draw_fight(const Game *g)
     for (int i = 0; i < s->nu; i++) {
         const Unit *u = &s->u[i];
         if (!u->alive) continue;
-        const UnitDef *d = &UNIT_DEFS[u->type];
+        const UnitDef *d = sim_def(s, u);
         float cx = px_of(u->x), cy = px_of(u->y);
         const Look *l = &f->look[i];
         draw_shape(u->type, u->goal, ColorLerp(team_color(u->team), WHITE, l->white), l->angle, cx, cy);

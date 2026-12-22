@@ -53,8 +53,8 @@ const char *lobby_start(const Lobby *l, Sim *s, Seat *seat)
     if (!l->opp.n)  return "load an opponent first";
     if (!l->mine.n) return "place at least one shape first";
     int c = army_cmp(&l->mine, &l->opp);
-    if (c > 0) { sim_init(s, l->rules.mapid, &l->opp, &l->mine); *seat = SEAT_BLUE; }
-    else       { sim_init(s, l->rules.mapid, &l->mine, &l->opp); *seat = c < 0 ? SEAT_RED : SEAT_MIRROR; }
+    if (c > 0) { sim_init(s, l->rules.mapid, &l->opp, &l->mine, UNIT_DEFS, UNIT_DEFS); *seat = SEAT_BLUE; }
+    else       { sim_init(s, l->rules.mapid, &l->mine, &l->opp, UNIT_DEFS, UNIT_DEFS); *seat = c < 0 ? SEAT_RED : SEAT_MIRROR; }
     return NULL;
 }
 

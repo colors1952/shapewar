@@ -2,7 +2,6 @@
 #include "board.h"
 
 static const Color MINE_C  = { 236, 196, 70, 255 };   /* your army before a side is decided */
-static const Color GOOD_C  = { 140, 230, 140, 255 };
 
 /* "ABCD EFGH ..." so a code is easy to read aloud or copy by hand */
 static const char *group4(const char *h, char *out, size_t cap)
@@ -74,7 +73,7 @@ static void draw_lobby(const Game *g)
     /* you always place on the left half; shade the other one */
     DrawRectangle(HALF_W * TILE, 0, HALF_W * TILE, MAP_PY, (Color){ 0, 0, 0, 120 });
     DrawRectangle(MAP_PX / 2 - 1, 0, 2, MAP_PY, WHITE);
-    for (int i = 0; i < l->mine.n; i++) draw_placement(l->mine.p[i], TEAM_RED, MINE_C);
+    draw_army(&l->mine, TEAM_RED, MINE_C);
 
     int y = MAP_PY + 6;
     DrawText(TextFormat("PLACEMENT  map: %s   budget: %d/%d", MAP_NAMES[l->rules.mapid],
@@ -82,7 +81,7 @@ static void draw_lobby(const Game *g)
     if (l->opp.n)
         DrawText(TextFormat("opponent loaded: %d units", l->opp.n), MAP_PX - 190, y + 2, 14, NOTE_C);
     y += 24;
-    draw_picker(g, y);
+    draw_picker(g, &l->rules, &l->mine, y);
     y += 20;
     DrawText("LMB place  RMB remove  C clear  M next map  R random opponent   4 again: darts flank/charge   ESC menu",
              8, y, 14, LIGHTGRAY);
@@ -99,9 +98,7 @@ static void draw_lobby(const Game *g)
 void draw_place(const Game *g)
 {
     draw_lobby(g);
-    int tx, ty;
-    if (mouse_tile(&tx, &ty))
-        draw_preview(&g->lobby.rules, &g->lobby.mine, selected_at(g, tx, ty), TEAM_RED, MINE_C);
+    draw_preview(g, &g->lobby.rules, &g->lobby.mine, TEAM_RED, MINE_C);
 }
 
 void draw_type_code(const Game *g)
@@ -127,7 +124,7 @@ void update_place(Game *g)
         if (IsKeyPressed(KEY_C)) copy_my_code(g);
         if (IsKeyPressed(KEY_V)) paste_code(g);
     } else {
-        update_picker(g);
+        update_picker(g, &l->rules);
         if (IsKeyPressed(KEY_C)) { lobby_clear(l); say(g, "Cleared."); }
         if (IsKeyPressed(KEY_R)) random_opponent(g);
         if (IsKeyPressed(KEY_M)) {
@@ -148,7 +145,7 @@ void update_place(Game *g)
     }
 
     int tx, ty;
-    if (!mouse_tile(&tx, &ty)) return;
+    if (!mouse_cell(TEAM_RED, &tx, &ty)) return;
     if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && lobby_place(l, selected_at(g, tx, ty)))
         g->status[0] = 0;
     if (IsMouseButtonPressed(MOUSE_BUTTON_RIGHT)) lobby_remove_at(l, tx, ty);

@@ -50,7 +50,7 @@ static const Button MAIN_BUTTONS[] = {
     GO("QUIT [ESC]", MODE_QUIT, KEY_ESCAPE),
 };
 static const Button SINGLEPLAYER_BUTTONS[] = {
-    NOT_BUILT("CAMPAIGN"), 
+    GO("CAMPAIGN", MODE_CAMPAIGN, KEY_NULL),
     { .label = "SANDBOX", .press = go, .to = MODE_SANDBOX,
       .status = "Place shapes on both halves, then press SPACE to watch them fight." },
     BACK_TO(MODE_MENU),

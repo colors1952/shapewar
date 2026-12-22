@@ -39,7 +39,7 @@ static Placement unit_at(UnitType type, int x, int y)
 static Army column(UnitType type, int n)
 {
     Army a = { .n = n };
-    for (int i = 0; i < n; i++) a.p[i] = unit_at(type, 0, i * MAP_H / n);
+    for (int i = 0; i < n; i++) a.p[i] = unit_at(type, 0, i * MAP_H / n + UNIT_DEFS[type].size - 1);
     return a;
 }
 
@@ -367,18 +367,34 @@ static void test_cavalry_skips_unreachable_archers(void)
 
 enum { PLAINS = 3 };   /* the map with nothing in the way */
 
-/* Flanking units hunt the types in FLANK_ORDER, moving on as each dies out. */
+/* Flanking units hunt archers and catapults first, then the other types in turn,
+ * moving on as each dies out. */
 static void test_flank_order(void)
 {
+    static const UnitType HUNTED[] = { U_TRIANGLE, U_CATAPULT, U_DART, U_CIRCLE, U_SQUARE };
     Army rider = { .n = 1, .p = { unit_at(U_DART, 0, 0) } };
     Army foes = { .n = U_TYPES };
     for (int t = 0; t < U_TYPES; t++) foes.p[t] = unit_at(t, 0, 2 + 5 * t);
     Sim s; sim_init(&s, PLAINS, &rider, &foes);
     for (int k = 0; k < U_TYPES; k++) {
         sim_step(&s);
-        CHECK(s.prey[TEAM_RED] == FLANK_ORDER[k]);
+        CHECK(s.prey[TEAM_RED] == UNIT_DEFS[HUNTED[k]].flank_rank);
         for (int i = 1; i < s.nu; i++)
-            if (s.u[i].type == FLANK_ORDER[k]) s.u[i].alive = 0;
+            if (s.u[i].type == HUNTED[k]) s.u[i].alive = 0;
+    }
+}
+
+/* Between an archer and a catapult, a flanking dart attacks whichever is nearer. */
+static void test_flanker_picks_nearer_prey(void)
+{
+    static const UnitType PREY[] = { U_TRIANGLE, U_CATAPULT };
+    for (int near = 0; near < 2; near++) {
+        Army rider = { .n = 1, .p = { unit_at(U_DART, 10, 12) } };
+        Army foes = { .n = 2, .p = { unit_at(PREY[near], 12, 5), unit_at(PREY[!near], 2, 19) } };
+        Sim s; sim_init(&s, PLAINS, &rider, &foes);
+        const int full_near = s.u[1].hp, full_far = s.u[2].hp;
+        while (s.outcome == OUTCOME_RUNNING && s.u[1].hp == full_near && s.u[2].hp == full_far) sim_step(&s);
+        CHECK(s.u[1].hp < full_near && s.u[2].hp == full_far);
     }
 }
 
@@ -449,6 +465,10 @@ static const struct { UnitType winner, loser; } MATCHUPS[] = {
     { U_DART,     U_TRIANGLE },
     { U_SQUARE,   U_DART     },
     { U_CIRCLE,   U_DART     },
+    { U_CIRCLE,   U_CATAPULT },
+    { U_DART,     U_CATAPULT },
+    { U_CATAPULT, U_TRIANGLE },
+    { U_CATAPULT, U_SQUARE   },
 };
 #define NUM_MATCHUPS ((int)(sizeof MATCHUPS / sizeof MATCHUPS[0]))
 _Static_assert(NUM_MATCHUPS == U_TYPES * (U_TYPES - 1) / 2, "every pair of units needs a matchup");
@@ -527,7 +547,7 @@ static void test_checksum_covers_state(void)
 /* A code from another build must be refused by name, not misread. These are
  * a legal two-unit army on each map, from before the version field existed,
  * from version 1, from version 2 (plus its full column of 24 circles), from
- * version 3, from version 4 and from version 5. */
+ * version 3, from version 4, from version 5 and from version 6. */
 static void test_old_code_refused(void)
 {
     static const char *OLD[] = { "040MGBGH", "240MGBGK", "440MGBGN",
@@ -536,7 +556,8 @@ static void test_old_code_refused(void)
                                  "GC0002G2G1W180S0F08R502T1J0VGF0844C2B180N8B85Y341MGVGECE",
                                  "R0202550C", "R2202550J", "R4202550R",
                                  "S02003D3E80", "S22003D3E86", "S42003D3E8C", "S62003D3E8J",
-                                 "T020022TTM", "T220022TTT", "T420022TT0", "T620022TT6" };
+                                 "T020022TTM", "T220022TTT", "T420022TT0", "T620022TT6",
+                                 "V014P3QE", "V814P32N", "VG14P2QK", "VR14P43X" };
     for (size_t i = 0; i < sizeof OLD / sizeof OLD[0]; i++) {
         int mid; Army a;
         const char *err = army_import(OLD[i], NO_BUDGET, &mid, &a);
@@ -547,7 +568,7 @@ static void test_old_code_refused(void)
 /* fire() relies on this; the assert in sim_init vanishes under -DNDEBUG, this does not. */
 static void test_arrows_fit(void)
 {
-    CHECK(sim_max_arrows() <= MAX_PROJ);
+    CHECK(sim_max_shots() <= MAX_PROJ);
 }
 
 /* An archer only shoots when its arrow would reach a target that stands still,
@@ -579,6 +600,99 @@ static void test_approved_shots_land(void)
         }
     }
     CHECK(shots > 0);
+}
+
+/* A catapult takes up the tile it is placed by, the one above, and the two in
+ * front of those: all must be free, on land and on your half. Clicking any of
+ * them removes it. */
+static void test_catapult_takes_four_tiles(void)
+{
+    Rules r = any_budget(0);
+    Army a = { .n = 0 };
+    CHECK(!army_add(&r, &a, unit_at(U_CATAPULT, 3, 0)));             /* sticks out at the top */
+    CHECK(!army_add(&r, &a, unit_at(U_CATAPULT, HALF_W - 1, 1)));    /* and at the front */
+    CHECK(tile_blocks_move(map_get(0)->t[10][9]));
+    CHECK(!army_add(&r, &a, unit_at(U_CATAPULT, 8, 11)));            /* front half in the pond */
+    CHECK(army_add(&r, &a, unit_at(U_CATAPULT, 2, 2)));
+    for (int y = 1; y <= 2; y++)
+        for (int x = 2; x <= 3; x++) {
+            CHECK(!army_add(&r, &a, unit_at(U_CIRCLE, x, y)));
+            Army t = a;
+            army_remove_at(&t, x, y);
+            CHECK(t.n == 0);
+        }
+    CHECK(!army_add(&r, &a, unit_at(U_CATAPULT, 1, 3)));             /* overlaps by one tile */
+    CHECK(army_add(&r, &a, unit_at(U_CATAPULT, 4, 2)));
+    CHECK(army_add(&r, &a, unit_at(U_CIRCLE, 2, 3)));
+
+    Army stacked = { .n = 2, .p = { unit_at(U_CIRCLE, 3, 1), unit_at(U_CATAPULT, 2, 2) } };
+    char h[CODE_BUF];
+    CHECK(army_encode(&stacked, 0, h, sizeof h) == 0);               /* so its code is refused too */
+}
+
+/* Meadow's wood stops arrows, boulders fly over it. */
+static void test_boulders_clear_forest(void)
+{
+    static const UnitType SHOOTERS[] = { U_TRIANGLE, U_CATAPULT };
+    Army foe = { .n = 1, .p = { unit_at(U_CIRCLE, 0, 14) } };
+    for (int i = 0; i < 2; i++) {
+        Army one = { .n = 1, .p = { unit_at(SHOOTERS[i], 11, 14) } };
+        Sim s; sim_init(&s, 0, &one, &foe);
+        CHECK(s.map->t[14][14] == T_FOREST);
+        s.u[1].x = s.u[0].x + 7 * FIX;
+        CHECK(sim_foe_in_reach(&s, &s.u[0]) == (SHOOTERS[i] == U_CATAPULT ? 1 : -1));
+    }
+}
+
+/* A boulder lands where its target stood: it hurts everyone packed around that
+ * spot, and nobody if they have left. A foe too near is safe. */
+static void test_boulder_hits_the_ground(void)
+{
+    Army one = { .n = 1, .p = { unit_at(U_CATAPULT, 5, 12) } };
+    Army pair = { .n = 2, .p = { unit_at(U_SQUARE, 0, 12), unit_at(U_SQUARE, 1, 12) } };
+    const int full = UNIT_DEFS[U_SQUARE].hp, hurt = full - UNIT_DEFS[U_CATAPULT].dmg;
+    for (int leave = 0; leave < 2; leave++) {
+        Sim s; sim_init(&s, PLAINS, &one, &pair);
+        for (int i = 1; i < 3; i++) { s.u[i].x = s.u[0].x + 9 * FIX; s.u[i].y = s.u[0].y + (i == 1 ? 0 : FIX); }
+        sim_step(&s);
+        CHECK(s.pr[0].alive && s.pr[0].splash);
+        if (leave) s.u[1].x = s.u[2].x = s.u[0].x + 12 * FIX;
+        const int32_t stay = s.u[1].x;
+        while (s.pr[0].alive) {
+            sim_step(&s);
+            for (int i = 1; i < 3; i++) { s.u[i].x = stay; s.u[i].y = s.u[0].y + (i == 1 ? 0 : FIX); }
+        }
+        CHECK(s.u[1].hp == (leave ? full : hurt) && s.u[2].hp == (leave ? full : hurt));
+    }
+    Sim s; sim_init(&s, PLAINS, &one, &pair);
+    s.u[1].x = s.u[2].x = s.u[0].x + UNIT_DEFS[U_CATAPULT].min_range - 1;
+    s.u[1].y = s.u[2].y = s.u[0].y;
+    CHECK(sim_foe_in_reach(&s, &s.u[0]) == -1);
+    const int32_t x = s.u[0].x;
+    sim_step(&s);
+    CHECK(s.u[0].x == x);                                            /* and it does not walk closer */
+}
+
+/* On every map a catapult gets to a foe at the far edge, over River's two-tile
+ * crossings too, with none of its four tiles ever on water or a building. */
+static void test_catapult_fits_its_path(void)
+{
+    Army one = { .n = 1, .p = { unit_at(U_CATAPULT, 0, 12) } };
+    Army foe = { .n = 1, .p = { unit_at(U_CIRCLE, 0, 12) } };
+    for (int map = 0; map < NUM_MAPS; map++) {
+        Sim s; sim_init(&s, map, &one, &foe);
+        const Unit held = s.u[1];
+        int dry = 1;
+        while (s.outcome == OUTCOME_RUNNING && sim_foe_in_reach(&s, &s.u[0]) < 0) {
+            sim_step(&s);
+            s.u[1] = held;
+            for (int k = 0; k < 4; k++) {
+                int x = TILE_OF(s.u[0].x + (k & 1 ? 1 : -1) * FIX / 2), y = TILE_OF(s.u[0].y + (k & 2 ? 1 : -1) * FIX / 2);
+                dry &= !tile_blocks_move(s.map->t[y][x]);
+            }
+        }
+        CHECK(dry && s.outcome == OUTCOME_RUNNING && s.u[0].x > MAP_W * FIX / 2);
+    }
 }
 
 /* any army the code layout can hold, legal or not */
@@ -676,9 +790,14 @@ int main(void)
     test_cavalry_hunts_archers();
     test_cavalry_skips_unreachable_archers();
     test_flank_order();
+    test_flanker_picks_nearer_prey();
     test_dart_orders();
     test_flanker_fights_close_foes();
     test_code_carries_orders();
+    test_catapult_takes_four_tiles();
+    test_boulders_clear_forest();
+    test_boulder_hits_the_ground();
+    test_catapult_fits_its_path();
     test_matchups();
     test_start_needs_both_armies();
     test_old_code_refused();

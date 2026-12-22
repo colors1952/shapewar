@@ -36,6 +36,7 @@ typedef struct {
     int32_t x, y, vx, vy;
     int16_t dmg, life;
     uint8_t team, alive;
+    int16_t splash;           /* as in UnitDef: 0 = an arrow, otherwise a boulder that lands when life runs out */
     uint8_t ox, oy, ax, ay;   /* origin tile / aim tile: shots ignore these */
 } Proj;
 
@@ -46,10 +47,10 @@ typedef struct {
     Proj     pr[MAX_PROJ];
     int      tick;
     Outcome  outcome;
-    UnitType prey[2];                 /* the foes each team's GOAL_FLANK units march on now */
-    /* [team][goal]: path cost to the nearest foe that goal marches on;
-     * only goals some unit of the team has are kept up to date */
-    uint16_t flow[2][GOAL_COUNT][MAP_H][MAP_W];
+    int      prey[2];                 /* the flank_rank each team's GOAL_FLANK units march on now */
+    /* [team][goal][unit size - 1]: path cost to the nearest foe that goal marches
+     * on; only those some unit of the team reads are kept up to date */
+    uint16_t flow[2][GOAL_COUNT][MAX_SIZE][MAP_H][MAP_W];
 } Sim;
 
 /* Both armies valid (so canonical) and in their own frames; use army_cmp to
@@ -58,14 +59,14 @@ void     sim_init(Sim *s, int mapid, const Army *red, const Army *blue);
 void     sim_step(Sim *s);
 uint32_t sim_checksum(const Sim *s);   /* all fight state: compare two machines */
 /* The index of the foe u (one of s->u) attacks when its cooldown allows: the
- * nearest within its reach, for an archer one its arrow lands on. A flanking
+ * nearest within its reach, for a shooter one its shot lands on. A flanking
  * unit passes by foes other than its prey unless they are almost touching it.
  * -1 if none. */
 int      sim_foe_in_reach(const Sim *s, const Unit *u);
-/* The most arrows two armies can have in flight at once, whatever their
- * budget: MAX_PLACED archers each, each with every arrow it fires within one
- * arrow lifetime.
+/* The most shots two armies can have in flight at once, whatever their
+ * budget: MAX_PLACED shooters each, each with every shot it fires within one
+ * shot lifetime.
  * Must be <= MAX_PROJ; tune MAX_PROJ if new unit stats push it past. */
-int      sim_max_arrows(void);
+int      sim_max_shots(void);
 
 #endif

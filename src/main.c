@@ -6,6 +6,7 @@
  * plus a height. Nothing in the core needs to change.
  */
 #include "raylib.h"
+#include "rlgl.h"
 #include "sim.h"
 #include "armycode.h"
 #include "lobby.h"
@@ -25,20 +26,26 @@
 #define MAX_SPEED_SHIFT (FIGHT_SPEED_COUNT - 1)   /* fight speed = 1 << shift */
 #define REPO_URL "github.com/colors1952/shapewar"
 #define TURN_PER_TICK 20.0f       /* degrees a unit is drawn turning per sim tick, at most */
+#define HURT_FADE_S   0.25f       /* seconds a hurt unit takes to fade from white back to its colour */
+#define SWELL_S       0.10f       /* seconds a dying unit swells before it pops... */
+#define PIECES_S      0.30f       /* ...and its pieces fly */
 
 typedef enum {
     MODE_MENU, MODE_INFO, MODE_QUIT, MODE_SETTINGS, MODE_VIDEO, MODE_INTERFACE, MODE_GAMEPLAY,
     MODE_PLACE, MODE_TYPE_CODE, MODE_FIGHT, MODE_COUNT
 } Mode;
 
-typedef struct {                   /* where a unit is drawn facing; the sim has no facing */
+typedef struct {                   /* how a unit is drawn, beyond what the sim knows */
     float   angle;                 /* degrees, 0 = +x, screen y down */
-    int32_t x, y;                  /* where it stood when the angle was last updated */
-} Heading;
+    float   white;                 /* 1 = just hurt, fading to 0 */
+    float   dead;                  /* seconds since it died, 0 while alive */
+    int32_t x, y;                  /* where it stood... */
+    int     hp;                    /* ...and its hp at the last update */
+} Look;
 
 typedef struct {                   /* MODE_FIGHT */
     Sim     sim;
-    Heading head[MAX_UNITS];       /* by unit index, like sim.u */
+    Look    look[MAX_UNITS];       /* by unit index, like sim.u */
     Seat    seat;
     int     speed_shift, paused;
     float   acc;                   /* ticks owed to the sim */
@@ -150,35 +157,42 @@ static const char *group4(const char *h, char *out, size_t cap)
     return out;
 }
 
-/* ---- headings: which way units are drawn facing ------------------------- *
+/* ---- looks -------------------------------------------------------------- *
  * A unit faces the nearest foe within its reach, else the way it moved, and
- * turns toward that at a capped rate so crowd shoves don't make it twitch. */
+ * turns toward that at a capped rate so crowd shoves don't make it twitch. When
+ * hurt it turns white and fades back, and when it dies it pops: both in real time,
+ * so they show at any speed. */
 
 static float angle_of(int64_t dx, int64_t dy) { return atan2f((float)dy, (float)dx) * RAD2DEG; }
 
-static void headings_init(Fight *f)
+static void looks_init(Fight *f)
 {
     for (int i = 0; i < f->sim.nu; i++) {
         const Unit *u = &f->sim.u[i];
-        f->head[i] = (Heading){ u->team == TEAM_RED ? 0.0f : 180.0f, u->x, u->y };
+        f->look[i] = (Look){ .angle = u->team == TEAM_RED ? 0.0f : 180.0f, .x = u->x, .y = u->y, .hp = u->hp };
     }
 }
 
-/* after `ticks` sim steps */
-static void headings_update(Fight *f, int ticks)
+static void turn_toward_action(const Sim *s, const Unit *u, Look *l, int ticks)
 {
-    if (!ticks) return;
+    float want = l->angle;
+    int foe = sim_foe_in_reach(s, u);
+    if (foe >= 0) want = angle_of(s->u[foe].x - u->x, s->u[foe].y - u->y);
+    else if (u->x != l->x || u->y != l->y) want = angle_of(u->x - l->x, u->y - l->y);
+    float turn = remainderf(want - l->angle, 360.0f), most = TURN_PER_TICK * ticks;
+    l->angle += turn > most ? most : turn < -most ? -most : turn;
+}
+
+/* after a frame of `seconds` that ran `ticks` sim steps */
+static void looks_update(Fight *f, int ticks, float seconds)
+{
     for (int i = 0; i < f->sim.nu; i++) {
         const Unit *u = &f->sim.u[i];
-        Heading *h = &f->head[i];
-        if (!u->alive) continue;
-        float want = h->angle;
-        int foe = sim_foe_in_reach(&f->sim, u);
-        if (foe >= 0) want = angle_of(f->sim.u[foe].x - u->x, f->sim.u[foe].y - u->y);
-        else if (u->x != h->x || u->y != h->y) want = angle_of(u->x - h->x, u->y - h->y);
-        float turn = remainderf(want - h->angle, 360.0f), most = TURN_PER_TICK * ticks;
-        h->angle += turn > most ? most : turn < -most ? -most : turn;
-        h->x = u->x; h->y = u->y;
+        Look *l = &f->look[i];
+        l->white = u->hp < l->hp ? 1.0f : fmaxf(0.0f, l->white - seconds / HURT_FADE_S);
+        l->dead = u->alive ? 0.0f : l->dead + seconds;
+        if (ticks && u->alive) turn_toward_action(&f->sim, u, l, ticks);
+        l->x = u->x; l->y = u->y; l->hp = u->hp;
     }
 }
 
@@ -188,7 +202,7 @@ static void headings_update(Fight *f, int ticks)
 static void select_unit(Game *g, UnitType t)
 {
     static const char *ORDER_TXT[GOAL_COUNT] = {
-        [GOAL_NEAREST] = "charge the nearest enemy", [GOAL_FLANK] = "flank, archers first",
+        [GOAL_NEAREST] = "charge the nearest enemy", [GOAL_FLANK] = "flank, archers and catapults first",
     };
     Goal usual = UNIT_DEFS[t].goal;
     g->sel_goal = g->sel == t && g->sel_goal == usual ? GOAL_NEAREST : usual;
@@ -197,9 +211,13 @@ static void select_unit(Game *g, UnitType t)
         say(g, "%s order: %s. Press %d again to switch.", UNIT_DEFS[t].name, ORDER_TXT[g->sel_goal], t + 1);
 }
 
-/* what a click on tile (tx,ty) places */
+/* what a click on tile (tx,ty) places: a big unit that would stick out of your
+ * half at the top or front is moved back in */
 static Placement selected_at(const Game *g, int tx, int ty)
 {
+    int size = UNIT_DEFS[g->sel].size;
+    if (tx == HALF_W - 1) tx = HALF_W - size;
+    if (ty < size - 1) ty = size - 1;
     return (Placement){ (uint8_t)g->sel, (uint8_t)tx, (uint8_t)ty, (uint8_t)g->sel_goal };
 }
 
@@ -239,7 +257,7 @@ static void start_fight(Game *g, int speed_shift)
     Fight f = { .speed_shift = speed_shift };
     const char *err = lobby_start(&g->lobby, &f.sim, &f.seat);
     if (err) { say(g, "Can't fight yet: %s. (Ctrl+V or H loads an army code, R a random opponent.)", err); return; }
-    headings_init(&f);
+    looks_init(&f);
     g->fight = f;
     g->mode = MODE_FIGHT;
 }
@@ -370,6 +388,12 @@ static void body_square(Vector2 c, float angle, Color col, Color edge)
     DrawPolyLines(c, 4, 14, angle + 45, edge);
 }
 
+static void body_pentagon(Vector2 c, float angle, Color col, Color edge)
+{
+    DrawPoly(c, 5, 22, angle, col);
+    DrawPolyLines(c, 5, 22, angle, edge);
+}
+
 enum { MAX_OUTLINE = 6 };
 
 /* A body with a tip at outline[0], the rest of it in order around the edge, every
@@ -403,6 +427,7 @@ static const DrawBody DRAW_BODY[][GOAL_COUNT] = {
     [U_TRIANGLE] = { [GOAL_NEAREST] = body_triangle },
     [U_SQUARE]   = { [GOAL_NEAREST] = body_square },
     [U_DART]     = { [GOAL_NEAREST] = body_dart_charge, [GOAL_FLANK] = body_dart },
+    [U_CATAPULT] = { [GOAL_NEAREST] = body_pentagon },
 };
 _Static_assert(sizeof DRAW_BODY / sizeof DRAW_BODY[0] == U_TYPES, "every unit type needs a DRAW_BODY entry");
 
@@ -411,6 +436,10 @@ static void draw_shape(UnitType type, Goal goal, Color col, float angle, float c
     DRAW_BODY[type][goal]((Vector2){ cx, cy }, angle, col, (Color){ 15, 15, 20, 255 });
 }
 
+static Color team_color(Team team) { return team == TEAM_RED ? RED_C : BLUE_C; }
+
+static float px_of(int32_t p) { return (float)p * TILE / FIX; }   /* sub-units -> pixels */
+
 static void draw_hp_bar(float cx, float cy, float hpfrac, HpBars shown)
 {
     if (shown == HP_BARS_OFF || (shown == HP_BARS_DAMAGED && hpfrac >= 1.0f)) return;
@@ -418,9 +447,34 @@ static void draw_hp_bar(float cx, float cy, float hpfrac, HpBars shown)
     DrawRectangle((int)cx - 10, (int)cy - 17, (int)(20 * hpfrac), 3, (Color){ 90, 230, 90, 255 });
 }
 
+/* A dead unit swells, white, then bursts into pieces of its team's colour. */
+static void draw_death(const Unit *u, const Look *l, Color team)
+{
+    enum { PIECES = 7 };
+    float cx = px_of(u->x), cy = px_of(u->y);
+    if (l->dead < SWELL_S) {
+        float size = 1 + 0.4f * l->dead / SWELL_S;
+        rlPushMatrix();
+        rlTranslatef(cx, cy, 0);
+        rlScalef(size, size, 1);
+        draw_shape(u->type, u->goal, WHITE, l->angle, 0, 0);
+        rlPopMatrix();
+        return;
+    }
+    float t = (l->dead - SWELL_S) / PIECES_S;      /* 0 = pops now, 1 = the pieces are gone */
+    if (t >= 1) return;
+    float radius = px_of(UNIT_DEFS[u->type].radius), dist = radius * (0.7f + 1.5f * (1 - (1 - t) * (1 - t)));
+    Color col = ColorLerp(WHITE, team, fminf(1.0f, t / 0.4f));
+    for (int i = 0; i < PIECES; i++) {
+        float dir = (l->angle + i * 360.0f / PIECES) * DEG2RAD;
+        DrawPoly((Vector2){ cx + cosf(dir) * dist, cy + sinf(dir) * dist }, 4, radius * 0.38f * (1 - t),
+                 i * 40 + t * 180, col);
+    }
+}
+
 static void draw_placement(Placement p)
 {
-    draw_shape(p.type, p.goal, MINE_C, 0, p.x * TILE + TILE / 2.0f, p.y * TILE + TILE / 2.0f);
+    draw_shape(p.type, p.goal, MINE_C, 0, px_of(place_center_x(p)), px_of(place_center_y(p)));
 }
 
 /* the map, your army and the HUD: what both lobby modes show */
@@ -439,11 +493,12 @@ static void draw_lobby(const Game *g)
     if (l->opp.n)
         DrawText(TextFormat("opponent loaded: %d units", l->opp.n), MAP_PX - 190, y + 2, 14, NOTE_C);
     y += 24;
+    int x = 8;
     for (UnitType t = 0; t < U_TYPES; t++) {
         const UnitDef *d = &UNIT_DEFS[t];
-        DrawText(TextFormat("[%d] %s %dpt %dhp %ddmg", t + 1, d->name, d->cost, d->hp, d->dmg),
-                 8 + t * (MAP_PX / U_TYPES), y, 14,
-                 t == g->sel ? YELLOW : LIGHTGRAY);
+        const char *label = TextFormat("[%d] %s %dpt %dhp %ddmg", t + 1, d->name, d->cost, d->hp, d->dmg);
+        DrawText(label, x, y, 14, t == g->sel ? YELLOW : LIGHTGRAY);
+        x += MeasureText(label, 14) + 14;
     }
     y += 20;
     DrawText("LMB place  RMB remove  C clear  M next map  R random opponent   4 again: darts flank/charge   ESC menu",
@@ -482,7 +537,8 @@ static void draw_place(const Game *g)
     Lobby trial = g->lobby;                        /* what a click would do, on a copy */
     Placement p = selected_at(g, tx, ty);
     int ok = lobby_place(&trial, p);
-    DrawRectangleLines(tx * TILE, ty * TILE, TILE, TILE, ok ? WHITE : (Color){ 255, 80, 80, 255 });
+    int size = UNIT_DEFS[p.type].size;
+    DrawRectangleLines(p.x * TILE, (p.y - size + 1) * TILE, size * TILE, size * TILE, ok ? WHITE : (Color){ 255, 80, 80, 255 });
     if (ok) draw_placement(p);
 }
 
@@ -509,13 +565,17 @@ static void draw_fight(const Game *g)
     for (int i = 0; i < s->nu; i++) {
         const Unit *u = &s->u[i];
         if (!u->alive) continue;
-        float cx = (float)u->x * TILE / FIX, cy = (float)u->y * TILE / FIX;
-        draw_shape(u->type, u->goal, u->team == TEAM_RED ? RED_C : BLUE_C, f->head[i].angle, cx, cy);
-        draw_hp_bar(cx, cy, (float)u->hp / UNIT_DEFS[u->type].hp, g->settings.v[SET_HP_BARS]);
+        const UnitDef *d = &UNIT_DEFS[u->type];
+        float cx = px_of(u->x), cy = px_of(u->y);
+        const Look *l = &f->look[i];
+        draw_shape(u->type, u->goal, ColorLerp(team_color(u->team), WHITE, l->white), l->angle, cx, cy);
+        draw_hp_bar(cx, cy - (d->size - 1) * TILE / 2.0f, (float)u->hp / d->hp, g->settings.v[SET_HP_BARS]);
     }
+    for (int i = 0; i < s->nu; i++)
+        if (!s->u[i].alive) draw_death(&s->u[i], &f->look[i], team_color(s->u[i].team));
     for (int i = 0; i < MAX_PROJ; i++) {
         const Proj *p = &s->pr[i];
-        if (p->alive) DrawCircle((int)((float)p->x * TILE / FIX), (int)((float)p->y * TILE / FIX), 3, YELLOW);
+        if (p->alive) DrawCircle((int)px_of(p->x), (int)px_of(p->y), p->splash ? 6 : 3, YELLOW);
     }
     int alive[2] = { 0, 0 };
     for (int i = 0; i < s->nu; i++) if (s->u[i].alive) alive[s->u[i].team]++;
@@ -617,7 +677,7 @@ static void update_fight(Game *g)
     int ticks = 0;
     while (f->acc >= 1.0f && ticks < 200) { sim_step(&f->sim); f->acc -= 1.0f; ticks++; }
     if (f->acc >= 1.0f) f->acc = 0;                 /* too far behind: drop the backlog */
-    headings_update(f, ticks);
+    looks_update(f, ticks, GetFrameTime());
 }
 
 /* the modes that are not menus; main() checks that every mode is one or the other */

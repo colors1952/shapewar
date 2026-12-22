@@ -22,6 +22,7 @@
 #define FLOW_EVERY 4               /* recompute the flow fields every N ticks */
 #define HIT_SLOP   40              /* projectiles hit within body radius + this */
 #define CLOSE_FOE  (FIX * 9/10)    /* a flanking unit fights any foe this near */
+#define ANY_REACH  (FIX * 1000)    /* farther than any two units can be */
 #define BERTH      3               /* tiles a flanking unit tries to keep from foes it passes */
 
 static const int DX[8] = { 1, -1, 0, 0, 1, 1, -1, -1 };
@@ -70,27 +71,29 @@ static int tile_x(int32_t x)
     return x < MAP_W * FIX / 2 ? TILE_OF(x) : MIRROR_X(TILE_OF(MAP_W * FIX - x));
 }
 
-/* map_step_ok for a one-tile step from tile (x,y) on the map, from the cache */
-static int step_ok(const Sim *s, int x, int y, int dx, int dy)
+typedef struct { int x, y; } Cell;
+
+/* the home tile (see map_step_ok) of u's body if its centre were at (x,y) */
+static Cell home_at(const Unit *u, int32_t x, int32_t y)
 {
-    return s->map->steps[y][x] >> STEP_BIT(dx, dy) & 1;
+    int32_t off = (UNIT_DEFS[u->type].size - 1) * FIX / 2;
+    return (Cell){ tile_x(x - off * facing(u->team)), TILE_OF(y + off) };
 }
-/* Can a unit go from sub-unit (x0,y0) to (x1,y1)? The flow field's rule, so
- * a move or a push never clips a corner the path itself would avoid. Pushes
- * add up, so this may be more than one tile: no cache. */
-static int move_ok(const Sim *s, int32_t x0, int32_t y0, int32_t x1, int32_t y1)
+static Cell home_of(const Unit *u) { return home_at(u, u->x, u->y); }
+
+/* map_step_ok for a step of at most one tile from a home on the map, from the cache */
+static int step_ok(const Sim *s, Team team, int size, Cell home, int dx, int dy)
 {
-    if (!on_map(x1, y1)) return 0;
-    int tx = tile_x(x0), ty = TILE_OF(y0);
-    return map_step_ok(s->map, tx, ty, tile_x(x1) - tx, TILE_OF(y1) - ty);
+    return s->map->steps[team][size - 1][home.y][home.x] >> STEP_BIT(dx, dy) & 1;
 }
-/* Does tile (tx,ty) stop a shot fired from tile (ax,ay) at tile (bx,by)?
- * The shooter's and the target's own tiles never block, so units standing in
- * a forest can shoot out and be hit when the shot reaches them. */
-static int shot_stops_at(const Sim *s, int tx, int ty, int ax, int ay, int bx, int by)
+/* Can u's centre go to sub-unit (x,y)? The flow field's rule, so a move or a
+ * push never clips a corner the path itself would avoid. Pushes add up, so
+ * this may be more than one tile: no cache. */
+static int move_ok(const Sim *s, const Unit *u, int32_t x, int32_t y)
 {
-    if ((tx == ax && ty == ay) || (tx == bx && ty == by)) return 0;
-    return tile_blocks_shot(s->map->t[ty][tx]);
+    if (!on_map(x, y)) return 0;
+    Cell from = home_of(u), to = home_at(u, x, y);
+    return map_step_ok(s->map, u->team, UNIT_DEFS[u->type].size, from.x, from.y, to.x - from.x, to.y - from.y);
 }
 
 /* A unit that `team` may target. Units killed this tick stay targetable until
@@ -105,7 +108,7 @@ static int is_quarry(const Sim *s, Goal goal, const Unit *e)
 {
     switch (goal) {
     case GOAL_NEAREST: return 1;
-    case GOAL_FLANK:   return e->type == s->prey[!e->team];
+    case GOAL_FLANK:   return UNIT_DEFS[e->type].flank_rank == s->prey[!e->team];
     case GOAL_COUNT:   break;
     }
     assert(!"unknown goal");
@@ -123,7 +126,7 @@ static int cmp_body(const Unit *a, const Unit *b)
     return a->cd - b->cd;
 }
 
-/* ticks an arrow flies before it falls */
+/* the most ticks a shot flies: an arrow falls then, a boulder lands by then */
 static int proj_life(const UnitDef *d) { return (d->range + FIX) / d->proj_speed + 1; }
 
 /* squared distance within which an arrow hits e */
@@ -135,9 +138,9 @@ static int64_t hit_r2(const Unit *e)
 
 /* Must fit MAX_PROJ: when slots run out, whoever asks first (red, by index)
  * would get them. test.c checks it, whatever the build flags. */
-int sim_max_arrows(void)
+int sim_max_shots(void)
 {
-    int most = 0;                      /* arrows one archer can have in flight */
+    int most = 0;                      /* shots one unit can have in flight */
     for (int t = 0; t < U_TYPES; t++) {
         const UnitDef *d = &UNIT_DEFS[t];
         if (!d->proj_speed) continue;
@@ -152,7 +155,7 @@ int sim_max_arrows(void)
  * ------------------------------------------------------------------------ */
 void sim_init(Sim *s, int mapid, const Army *red, const Army *blue)
 {
-    assert(sim_max_arrows() <= MAX_PROJ);
+    assert(sim_max_shots() <= MAX_PROJ);
     memset(s, 0, sizeof *s);
     s->map = map_get(mapid);
     s->outcome = OUTCOME_RUNNING;
@@ -165,15 +168,17 @@ void sim_init(Sim *s, int mapid, const Army *red, const Army *blue)
             u->goal  = p->goal;
             u->team  = (uint8_t)t;
             u->hp    = (int16_t)UNIT_DEFS[u->type].hp;
-            u->x     = TILE_CENTER(t == TEAM_BLUE ? MIRROR_X(p->x) : p->x);  /* own frame -> map */
-            u->y     = TILE_CENTER(p->y);
+            int32_t x = place_center_x(*p);
+            u->x     = t == TEAM_BLUE ? MAP_W * FIX - x : x;                 /* own frame -> map */
+            u->y     = place_center_y(*p);
             u->alive = 1;
         }
 }
 
 /* ------------------------------------------------------------------------ *
  * Pathing: a multi-source search from every tile holding a foe the goal marches
- * on gives each team a path cost field per goal; units just walk downhill.
+ * on gives each team a path cost field per goal and body size, by home tile;
+ * units just walk downhill.
  * Cheap, handles water/buildings/bridges.
  * ------------------------------------------------------------------------ */
 /* What stepping onto each tile costs: 1, plus more the nearer it is to a foe
@@ -195,26 +200,31 @@ static void tile_costs(const Sim *s, Team team, Goal goal, uint8_t cost[MAP_H][M
     }
 }
 
-static void compute_flow(Sim *s, Team team, Goal goal)
+static void compute_flow(Sim *s, Team team, Goal goal, int size)
 {
-    uint16_t (*d)[MAP_W] = s->flow[team][goal];
+    uint16_t (*d)[MAP_W] = s->flow[team][goal][size - 1];
     uint8_t cost[MAP_H][MAP_W], queued[MAP_H][MAP_W] = { { 0 } };
     int16_t queue[MAP_W * MAP_H];      /* a ring: each tile is in it at most once */
     int head = 0, n = 0;
     tile_costs(s, team, goal, cost);
-    memset(d, 0xFF, sizeof s->flow[team][goal]);
+    memset(d, 0xFF, sizeof s->flow[team][goal][size - 1]);
     for (int i = 0; i < s->nu; i++) {
         const Unit *u = &s->u[i];
         if (!is_foe(team, u) || !is_quarry(s, goal, u)) continue;
-        int tx = tile_x(u->x), ty = TILE_OF(u->y);
-        if (d[ty][tx] == INF16) { d[ty][tx] = 0; queue[n++] = (int16_t)(ty * MAP_W + tx); }
+        for (int j = 0; j < size; j++)
+            for (int i = 0; i < size; i++) {          /* every home that puts a body over the foe */
+                Cell home = { tile_x(u->x) - i * facing(team), TILE_OF(u->y) + j };
+                if (!map_step_ok(s->map, team, size, home.x, home.y, 0, 0) || d[home.y][home.x] != INF16) continue;
+                d[home.y][home.x] = 0;
+                queue[n++] = (int16_t)(home.y * MAP_W + home.x);
+            }
     }
     while (n) {
         int x = queue[head] % MAP_W, y = queue[head] / MAP_W;
         head = (head + 1) % (MAP_W * MAP_H); n--;
         queued[y][x] = 0;
         for (int k = 0; k < 8; k++) {
-            if (!step_ok(s, x, y, DX[k], DY[k])) continue;
+            if (!step_ok(s, team, size, (Cell){ x, y }, DX[k], DY[k])) continue;
             int nx = x + DX[k], ny = y + DY[k], nd = d[y][x] + cost[ny][nx];
             if (d[ny][nx] <= nd) continue;
             d[ny][nx] = (uint16_t)nd;
@@ -229,57 +239,86 @@ static void compute_flow(Sim *s, Team team, Goal goal)
  * GOAL_NEAREST, a field of another goal is read only by a unit that has it. */
 static void compute_flows(Sim *s, Team team)
 {
-    int used[GOAL_COUNT] = { [GOAL_NEAREST] = 1 };
-    for (int i = 0; i < s->nu; i++)
-        if (s->u[i].alive && s->u[i].team == team) used[s->u[i].goal] = 1;
+    int used[GOAL_COUNT][MAX_SIZE] = { { 0 } };
+    for (int i = 0; i < s->nu; i++) {
+        const Unit *u = &s->u[i];
+        if (!u->alive || u->team != team) continue;
+        int size = UNIT_DEFS[u->type].size;
+        used[u->goal][size - 1] = used[GOAL_NEAREST][size - 1] = 1;
+    }
     for (Goal g = 0; g < GOAL_COUNT; g++)
-        if (used[g]) compute_flow(s, team, g);
+        for (int size = 1; size <= MAX_SIZE; size++)
+            if (used[g][size - 1]) compute_flow(s, team, g, size);
 }
 
-/* Sets s->prey[team] to the first type in FLANK_ORDER the enemy still has.
+/* Sets s->prey[team] to the lowest flank_rank the enemy still has.
  * Returns whether it changed. */
 static int update_prey(Sim *s, Team team)
 {
-    int has[U_TYPES] = { 0 }, k = 0;
-    for (int i = 0; i < s->nu; i++)
-        if (is_foe(team, &s->u[i])) has[s->u[i].type] = 1;
-    while (k < U_TYPES - 1 && !has[FLANK_ORDER[k]]) k++;
-    UnitType was = s->prey[team];
-    s->prey[team] = FLANK_ORDER[k];
-    return s->prey[team] != was;
+    int lowest = INT_MAX, was = s->prey[team];
+    for (int i = 0; i < s->nu; i++) {
+        int rank = UNIT_DEFS[s->u[i].type].flank_rank;
+        if (is_foe(team, &s->u[i]) && rank < lowest) lowest = rank;
+    }
+    s->prey[team] = lowest;
+    return lowest != was;
 }
 
-/* The arrow u fires at tg, before its first tick of flight. */
-static Proj arrow_at(const Unit *u, const Unit *tg)
+/* The shot u fires at tg, before its first tick of flight. A boulder is timed to
+ * land where tg stands now. */
+static Proj shot_at(const Unit *u, const Unit *tg)
 {
     const UnitDef *d = &UNIT_DEFS[u->type];
     int64_t dx = tg->x - u->x, dy = tg->y - u->y, dist = len(dx, dy);
     Proj p = {
         .x = u->x, .y = u->y, .dmg = (int16_t)d->dmg, .life = (int16_t)proj_life(d),
-        .team = u->team, .alive = 1,
+        .splash = (int16_t)d->splash, .team = u->team, .alive = 1,
         .ox = (uint8_t)tile_x(u->x),  .oy = (uint8_t)TILE_OF(u->y),
         .ax = (uint8_t)tile_x(tg->x), .ay = (uint8_t)TILE_OF(tg->y),
     };
-    scale(dx, dy, dist ? dist : 1, d->proj_speed, &p.vx, &p.vy);
+    if (d->splash) {
+        p.life = (int16_t)(dist / d->proj_speed + 1);
+        p.vx = (int32_t)(dx / p.life);
+        p.vy = (int32_t)(dy / p.life);
+    } else {
+        scale(dx, dy, dist ? dist : 1, d->proj_speed, &p.vx, &p.vy);
+    }
     return p;
 }
 
-/* One tick of flight: 0 once the arrow falls, leaves the map or hits terrain. */
-static int arrow_fly(const Sim *s, Proj *p)
+/* Does the tile p is over stop it? The shooter's and the target's own tiles
+ * never do, so units standing in a forest can shoot out and be hit when the
+ * shot reaches them. */
+static int terrain_stops(const Sim *s, const Proj *p)
 {
-    p->x += p->vx; p->y += p->vy;
-    return --p->life > 0 && on_map(p->x, p->y) &&
-           !shot_stops_at(s, tile_x(p->x), TILE_OF(p->y), p->ox, p->oy, p->ax, p->ay);
+    int tx = tile_x(p->x), ty = TILE_OF(p->y);
+    if ((tx == p->ox && ty == p->oy) || (tx == p->ax && ty == p->ay)) return 0;
+    uint8_t t = s->map->t[ty][tx];
+    return p->splash ? tile_blocks_boulder(t) : tile_blocks_arrow(t);
 }
 
-/* Line of sight: would u's arrow reach tg if tg stood still? It flies the
- * arrow's own path with arrow_fly, so an approved shot never ends in terrain. */
+typedef enum { SHOT_FLIES, SHOT_SPENT, SHOT_BLOCKED } Flight;   /* spent: its life ran out */
+
+/* one tick of flight */
+static Flight shot_fly(const Sim *s, Proj *p)
+{
+    p->x += p->vx; p->y += p->vy;
+    p->life--;
+    if (!on_map(p->x, p->y) || terrain_stops(s, p)) return SHOT_BLOCKED;
+    return p->life > 0 ? SHOT_FLIES : SHOT_SPENT;
+}
+
+/* Would u's shot reach tg if tg stood still? It flies the shot's own path with
+ * shot_fly, so an approved shot never ends in terrain. */
 static int shot_lands(const Sim *s, const Unit *u, const Unit *tg)
 {
-    Proj p = arrow_at(u, tg);
-    while (arrow_fly(s, &p))
-        if (dist2(tg->x - p.x, tg->y - p.y) <= hit_r2(tg)) return 1;
-    return 0;
+    int64_t min = UNIT_DEFS[u->type].min_range;
+    if (dist2(tg->x - u->x, tg->y - u->y) < min * min) return 0;
+    Proj p = shot_at(u, tg);
+    Flight f;
+    while ((f = shot_fly(s, &p)) == SHOT_FLIES)
+        if (!p.splash && dist2(tg->x - p.x, tg->y - p.y) <= hit_r2(tg)) return 1;
+    return p.splash && f == SHOT_SPENT;
 }
 
 /* Should `team` pick foe j (distance^2 d2) over its current best (-1 = none)?
@@ -303,40 +342,44 @@ typedef struct {
     int32_t x, y;       /* where the unit will stand after this tick */
 } Plan;
 
-/* Closest foe that goal marches on within sqrt(max_r2); with need_los, only
- * ones a shot can reach. Returns -1 if none. */
-static int find_foe(const Sim *s, const Unit *u, Goal goal, int64_t max_r2, int need_los)
+/* Closest foe that goal marches on within reach; with need_los, only ones a
+ * shot can reach. Reach goes to a foe's centre, but a big body is met as far out
+ * as its outer tiles' centres. Returns -1 if none. */
+static int find_foe(const Sim *s, const Unit *u, Goal goal, int64_t reach, int need_los)
 {
     int best = -1; int64_t bd = 0;
     for (int j = 0; j < s->nu; j++) {
         const Unit *e = &s->u[j];
         if (!is_foe(u->team, e) || !is_quarry(s, goal, e)) continue;
         int64_t d2 = dist2(e->x - u->x, e->y - u->y);
-        if (d2 > max_r2 || !prefer_foe(s, u->team, j, d2, best, bd)) continue;
+        int64_t r = reach + (UNIT_DEFS[e->type].size - 1) * FIX / 2;
+        if (d2 > r * r || !prefer_foe(s, u->team, j, d2, best, bd)) continue;
         if (need_los && !shot_lands(s, u, e)) continue;
         best = j; bd = d2;
     }
     return best;
 }
 
-/* a step of at most `speed` from (x,y) toward (gx,gy); stays put if blocked */
-static void step_toward(const Sim *s, Plan *p, int32_t gx, int32_t gy, int speed)
+/* u's step toward (gx,gy); stays put if blocked */
+static void step_toward(const Sim *s, const Unit *u, Plan *p, int32_t gx, int32_t gy)
 {
-    int64_t dx = gx - p->x, dy = gy - p->y, d = len(dx, dy);
+    int speed = UNIT_DEFS[u->type].speed;
+    int64_t dx = gx - u->x, dy = gy - u->y, d = len(dx, dy);
     int32_t nx = gx, ny = gy;
     if (d > speed) {
         int32_t sx, sy;
         scale(dx, dy, d, speed, &sx, &sy);
-        nx = p->x + sx; ny = p->y + sy;
+        nx = u->x + sx; ny = u->y + sy;
     }
-    if (move_ok(s, p->x, p->y, nx, ny)) { p->x = nx; p->y = ny; }
+    if (move_ok(s, u, nx, ny)) { p->x = nx; p->y = ny; }
 }
 
 /* The goal u marches on now: its own while a path leads to a foe that fits
  * it, else the nearest. */
 static Goal goal_of(const Sim *s, const Unit *u)
 {
-    int reachable = s->flow[u->team][u->goal][TILE_OF(u->y)][tile_x(u->x)] != INF16;
+    Cell home = home_of(u);
+    int reachable = s->flow[u->team][u->goal][UNIT_DEFS[u->type].size - 1][home.y][home.x] != INF16;
     return reachable ? (Goal)u->goal : GOAL_NEAREST;
 }
 
@@ -346,11 +389,11 @@ int sim_foe_in_reach(const Sim *s, const Unit *u)
     int64_t reach = d->range;
     int need_los = d->proj_speed > 0;
     if (goal_of(s, u) == GOAL_FLANK) {
-        int prey = find_foe(s, u, GOAL_FLANK, reach * reach, need_los);
+        int prey = find_foe(s, u, GOAL_FLANK, reach, need_los);
         if (prey >= 0) return prey;
         reach = CLOSE_FOE;
     }
-    return find_foe(s, u, GOAL_NEAREST, reach * reach, need_los);
+    return find_foe(s, u, GOAL_NEAREST, reach, need_los);
 }
 
 static Plan plan_unit(const Sim *s, const Unit *u)
@@ -364,24 +407,29 @@ static Plan plan_unit(const Sim *s, const Unit *u)
         return p;
     }
 
+    /* a foe too near to shoot at: no use walking even closer */
+    if (d->min_range && find_foe(s, u, GOAL_NEAREST, d->min_range, 0) >= 0) return p;
+
     /* otherwise walk downhill on the flow field of the foes it marches on */
-    int tx = tile_x(u->x), ty = TILE_OF(u->y);
+    Cell home = home_of(u), to = home;
     Goal goal = goal_of(s, u);
-    const uint16_t (*flow)[MAP_W] = s->flow[u->team][goal];
-    uint16_t cur = flow[ty][tx];
+    const uint16_t (*flow)[MAP_W] = s->flow[u->team][goal][d->size - 1];
+    uint16_t cur = flow[home.y][home.x];
     if (cur == INF16) return p;     /* enemy unreachable */
-    uint16_t best = cur; int bx = tx, by = ty;
+    uint16_t best = cur;
     for (int k = 0; k < 8; k++) {   /* ties go to the first in DX order, mirrored for blue */
         int dx = DX[k] * facing(u->team), dy = DY[k];
-        if (!step_ok(s, tx, ty, dx, dy)) continue;
-        uint16_t f = flow[ty + dy][tx + dx];
-        if (f < best) { best = f; bx = tx + dx; by = ty + dy; }
+        if (!step_ok(s, u->team, d->size, home, dx, dy)) continue;
+        Cell next = { home.x + dx, home.y + dy };
+        uint16_t f = flow[next.y][next.x];
+        if (f < best) { best = f; to = next; }
     }
     if (best == 0) {                /* enemy is on this or the next tile: close in */
-        int e = find_foe(s, u, goal, INT64_MAX, 0);
-        if (e >= 0) step_toward(s, &p, s->u[e].x, s->u[e].y, d->speed);
-    } else if (bx != tx || by != ty) {
-        step_toward(s, &p, TILE_CENTER(bx), TILE_CENTER(by), d->speed);
+        int e = find_foe(s, u, goal, ANY_REACH, 0);
+        if (e >= 0) step_toward(s, u, &p, s->u[e].x, s->u[e].y);
+    } else if (best < cur) {
+        int32_t off = (d->size - 1) * FIX / 2;     /* from the home tile's centre to the body's */
+        step_toward(s, u, &p, TILE_CENTER(to.x) + off * facing(u->team), TILE_CENTER(to.y) - off);
     }
     return p;
 }
@@ -392,8 +440,8 @@ static Plan plan_unit(const Sim *s, const Unit *u)
 static void fire(Sim *s, const Unit *u, const Unit *tg)
 {
     int i = 0;
-    while (s->pr[i].alive) i++;     /* never full: sim_max_arrows() <= MAX_PROJ */
-    s->pr[i] = arrow_at(u, tg);
+    while (s->pr[i].alive) i++;     /* never full: sim_max_shots() <= MAX_PROJ */
+    s->pr[i] = shot_at(u, tg);
 }
 
 /* Attacks first, while every unit still stands where the plans saw it. */
@@ -412,26 +460,48 @@ static void apply_plans(Sim *s, const Plan *plan)
         if (s->u[i].alive) { s->u[i].x = plan[i].x; s->u[i].y = plan[i].y; }
 }
 
-/* Every arrow picks its victim from the same hp (prefer_foe reads it), then
- * all the damage lands together, so arrow slot order never matters. */
+/* The foe an arrow hits where it is now, or -1. */
+static int arrow_victim(const Sim *s, const Proj *p)
+{
+    int hit = -1;
+    int64_t bd = 0;
+    for (int j = 0; j < s->nu; j++) {
+        const Unit *e = &s->u[j];
+        if (!is_foe(p->team, e)) continue;
+        int64_t d2 = dist2(e->x - p->x, e->y - p->y);
+        if (d2 <= hit_r2(e) && prefer_foe(s, p->team, j, d2, hit, bd)) { hit = j; bd = d2; }
+    }
+    return hit;
+}
+
+/* A boulder lands: every foe whose body is within its splash is hurt. */
+static void land_boulder(const Sim *s, const Proj *p, int hurt[MAX_UNITS])
+{
+    for (int j = 0; j < s->nu; j++) {
+        const Unit *e = &s->u[j];
+        int64_t r = p->splash + UNIT_DEFS[e->type].radius;
+        if (is_foe(p->team, e) && dist2(e->x - p->x, e->y - p->y) <= r * r) hurt[j] += p->dmg;
+    }
+}
+
+/* Every shot picks its victims from the same hp (prefer_foe reads it), then
+ * all the damage lands together, so shot slot order never matters. */
 static void step_projectiles(Sim *s)
 {
-    int hit[MAX_PROJ];
+    int hurt[MAX_UNITS] = { 0 };
     for (int i = 0; i < MAX_PROJ; i++) {
         Proj *p = &s->pr[i];
-        hit[i] = -1;
         if (!p->alive) continue;
-        if (!arrow_fly(s, p)) { p->alive = 0; continue; }
-        int64_t bd = 0;
-        for (int j = 0; j < s->nu; j++) {
-            const Unit *e = &s->u[j];
-            if (!is_foe(p->team, e)) continue;
-            int64_t d2 = dist2(e->x - p->x, e->y - p->y);
-            if (d2 <= hit_r2(e) && prefer_foe(s, p->team, j, d2, hit[i], bd)) { hit[i] = j; bd = d2; }
+        Flight f = shot_fly(s, p);
+        if (f != SHOT_FLIES) p->alive = 0;
+        if (p->splash) {
+            if (f == SHOT_SPENT) land_boulder(s, p, hurt);
+        } else if (f == SHOT_FLIES) {
+            int hit = arrow_victim(s, p);
+            if (hit >= 0) { hurt[hit] += p->dmg; p->alive = 0; }
         }
     }
-    for (int i = 0; i < MAX_PROJ; i++)
-        if (hit[i] >= 0) { s->u[hit[i]].hp -= s->pr[i].dmg; s->pr[i].alive = 0; }
+    for (int i = 0; i < s->nu; i++) s->u[i].hp -= (int16_t)hurt[i];
 }
 
 /* Push overlapping bodies apart (never into water/buildings or past their
@@ -464,7 +534,7 @@ static void separate(Sim *s)
     }
     for (int i = 0; i < s->nu; i++) {
         Unit *u = &s->u[i];
-        if (u->alive && move_ok(s, u->x, u->y, u->x + px[i], u->y + py[i])) { u->x += px[i]; u->y += py[i]; }
+        if (u->alive && move_ok(s, u, u->x + px[i], u->y + py[i])) { u->x += px[i]; u->y += py[i]; }
     }
 }
 
@@ -526,7 +596,7 @@ uint32_t sim_checksum(const Sim *s)
     for (int i = 0; i < MAX_PROJ; i++) {
         const Proj *p = &s->pr[i];
         if (!p->alive) continue;
-        const int32_t f[] = { p->x, p->y, p->vx, p->vy, p->dmg, p->life, p->team,
+        const int32_t f[] = { p->x, p->y, p->vx, p->vy, p->dmg, p->life, p->splash, p->team,
                               p->ox, p->oy, p->ax, p->ay };
         uint32_t a = 2166136261u;
         for (size_t k = 0; k < sizeof f / sizeof f[0]; k++) a = fnv_mix(a, f[k]);

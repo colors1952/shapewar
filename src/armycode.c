@@ -15,8 +15,8 @@ const char CODE_ALPHABET[33] = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
  * field per unit. 3: three unit types, the square had a sword's reach and
  * walked faster, and the triangle shot a tile shorter. 4: darts took no orders
  * and rode straight at the archers, and the square had more hp. 5: a count and
- * the gaps between units, per type. */
-#define CODE_VERSION 6
+ * the gaps between units, per type. 6: no catapults. */
+#define CODE_VERSION 7
 
 enum { CHAR_BITS = 5, SYMBOLS = 1 << CHAR_BITS };
 enum { FIRST_SYMBOL_VERSION = 3, FIRST_VERSION_SYM = 24, ESCAPE_SYM = SYMBOLS - 1,
@@ -134,7 +134,8 @@ static int max_cost(void)
     return MAX_PLACED * most;
 }
 
-/* Costs decide most of the counts: type 0 costs 1 and takes what is left. */
+/* Costs decide most of the counts: type 0 costs 1 and takes what is left. Whether
+ * there are any of a type comes first, so types an army lacks cost a bit each. */
 static void code_counts(Coder *c, int count[U_TYPES])
 {
     int left = 0;
@@ -144,7 +145,9 @@ static void code_counts(Coder *c, int count[U_TYPES])
     else
         left = 1 + coder_uniform(c, max_cost(), left - 1);
     for (int t = U_TYPES - 1; t > 0; t--) {
-        count[t] = coder_uniform(c, left / UNIT_DEFS[t].cost + 1, count[t]);
+        int most = left / UNIT_DEFS[t].cost;
+        if (!most || !coder_uniform(c, 2, count[t] > 0)) { count[t] = 0; continue; }
+        count[t] = 1 + coder_uniform(c, most, count[t] - 1);
         left -= count[t] * UNIT_DEFS[t].cost;
     }
     count[0] = left;

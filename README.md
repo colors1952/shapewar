@@ -25,7 +25,7 @@ Menu: click a button (SINGLEPLAYER is greyed out until it exists);
 MULTIPLAYER goes to placement, SETTINGS has video, interface and gameplay pages (sound is greyed
 out; click a setting to change it, saved in shapewar.cfg next to the game), INFO shows the project
 link (click it to open). ESC goes back; on the main menu it asks to quit: ENTER quits, ESC cancels.
-Placement: 1-4 pick shape (4 again: darts flank or charge) - LMB place - RMB remove - C clear -
+Placement: 1-5 pick shape (4 again: darts flank or charge) - LMB place - RMB remove - C clear -
 M next map - R random opponent - H type opponent's code by hand (ENTER loads) - Ctrl+C copy yours - Ctrl+V paste theirs -
 SPACE fight - ESC menu.
 Fight: SPACE pause - UP/DOWN speed - R restart - ESC back.
@@ -63,12 +63,15 @@ map is refused, with the map it needs: press M to get there (units that don't fi
 dropped), then send your code. Before you place anything, loading a code just moves you to
 its map, so `./shapewar <code>` works from any map.
 
-Terrain: water blocks walking, forest blocks arrows, building blocks both.
+Terrain: water blocks walking, forest blocks arrows (boulders fly over it), building blocks everything.
 Shapes: Circle (cost 1, melee), Triangle (2, ranged, 8 tiles, arrows hit the first enemy in their path),
 Square (3, slow tanky pikeman: its long reach strikes first), Dart (4, fast cavalry). Each
-Dart flanks by default: it hunts Triangles, then Darts, Circles and Squares, curving around the
+Dart flanks by default: it hunts Triangles and Catapults, whichever is closer, then Darts, then Circles, then Squares, curving around the
 others and fighting them only when they almost touch it. A Dart ordered to charge (drawn with a
-third spike at the back) attacks whatever is nearest. Budget 24 in multiplayer (the match sets it, see Rules in
+third spike at the back) attacks whatever is nearest. Catapult (6, takes up 2x2 tiles, very slow)
+lobs boulders 11 tiles far that land where the target stood and hurt every enemy around that spot, but can't
+shoot at anything within 6 tiles. It is placed by its bottom back tile, and that is all its code names: both
+PCs work out the other three tiles and refuse an army where one is taken. Budget 24 in multiplayer (the match sets it, see Rules in
 world.h; codes don't carry it). Stats live in the UnitDef table in world.c.
 
 ## Path to 3D

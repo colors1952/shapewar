@@ -9,21 +9,19 @@
 #include <string.h>
 
 /* ------------------------------------------------------------------------ *
- * Unit stats. A new shape needs: a UnitType in world.h, a row here, a place in
- * FLANK_ORDER, a DRAW_BODY entry in main.c and its MATCHUPS in test.c (a compile
- * error says so if one is missing). Numbers are placeholders to balance (`make
+ * Unit stats. A new shape needs: a UnitType in world.h, a row here, a
+ * DRAW_BODY entry in main.c and its MATCHUPS in test.c (a compile error says so if
+ * one of those two is missing). Numbers are placeholders to balance (`make
  * test` prints who beats whom); changing them changes fights, so bump CODE_VERSION.
  * ------------------------------------------------------------------------ */
 const UnitDef UNIT_DEFS[U_TYPES] = {
-    /* name       cost  hp  dmg  cd  speed  range      proj  radius  goal */
-    { "Circle",    1,   60,   8, 15,  13,   FIX * 9/8,   0,    90,  GOAL_NEAREST },  /* infantry */
-    { "Triangle",  2,   30,   9, 20,  11,   FIX * 8,    68,    90,  GOAL_NEAREST },  /* archer   */
-    { "Square",    3,  220,  18, 20,   6,   FIX * 2,     0,   110,  GOAL_NEAREST },  /* pikeman  */
-    { "Dart",      4,  180,  18, 18,  26,   FIX * 9/8,   0,   110,  GOAL_FLANK   },  /* cavalry  */
+    /* name       cost  hp  dmg  cd  speed  range      min      proj  splash  radius  size  flank  goal */
+    { "Circle",    1,   60,   8, 15,  13,   FIX * 9/8,  0,        0,   0,       90,    1,    2,     GOAL_NEAREST },  /* infantry */
+    { "Triangle",  2,   30,   9, 20,  11,   FIX * 8,    0,       68,   0,       90,    1,    0,     GOAL_NEAREST },  /* archer   */
+    { "Square",    3,  220,  18, 20,   6,   FIX * 2,    0,        0,   0,      110,    1,    3,     GOAL_NEAREST },  /* pikeman  */
+    { "Dart",      4,  180,  18, 18,  26,   FIX * 9/8,  0,        0,   0,      110,    1,    1,     GOAL_FLANK   },  /* cavalry  */
+    { "Catapult",  6,  190,  90, 65,   4,   FIX * 11,   FIX * 6, 60,   FIX * 5/8, 220, 2,    0,     GOAL_NEAREST },  /* siege    */
 };
-
-const UnitType FLANK_ORDER[] = { U_TRIANGLE, U_DART, U_CIRCLE, U_SQUARE };
-_Static_assert(sizeof FLANK_ORDER / sizeof FLANK_ORDER[0] == U_TYPES, "every unit type needs a place in FLANK_ORDER");
 
 const char *MAP_NAMES[NUM_MAPS] = { "Meadow", "River", "Fortress", "Plains" };
 
@@ -31,17 +29,36 @@ const char *MAP_NAMES[NUM_MAPS] = { "Meadow", "River", "Fortress", "Plains" };
  * Map
  * ------------------------------------------------------------------------ */
 int tile_blocks_move(uint8_t t) { return t == T_WATER || t == T_BUILDING; }
-int tile_blocks_shot(uint8_t t) { return t == T_FOREST || t == T_BUILDING; }
+int tile_blocks_arrow(uint8_t t)   { return t == T_FOREST || t == T_BUILDING; }
+int tile_blocks_boulder(uint8_t t) { return t == T_BUILDING; }
 
 static int walkable(const Map *m, int x, int y)
 {
     return x >= 0 && y >= 0 && x < MAP_W && y < MAP_H && !tile_blocks_move(m->t[y][x]);
 }
 
-int map_step_ok(const Map *m, int x, int y, int dx, int dy)
+static int tile_step_ok(const Map *m, int x, int y, int dx, int dy)
 {
     if (!walkable(m, x + dx, y + dy)) return 0;
     return !dx || !dy || (walkable(m, x + dx, y) && walkable(m, x, y + dy));
+}
+
+int map_step_ok(const Map *m, Team team, int size, int x, int y, int dx, int dy)
+{
+    for (int j = 0; j < size; j++)
+        for (int i = 0; i < size; i++)
+            if (!tile_step_ok(m, x + i * facing(team), y - j, dx, dy)) return 0;
+    return 1;
+}
+
+/* the steps a body may take from home tile (x,y), as STEP_BITs */
+static uint16_t steps_from(const Map *m, Team team, int size, int x, int y)
+{
+    unsigned bits = 0;
+    for (int dy = -1; dy <= 1; dy++)
+        for (int dx = -1; dx <= 1; dx++)
+            if (map_step_ok(m, team, size, x, y, dx, dy)) bits |= 1u << STEP_BIT(dx, dy);
+    return (uint16_t)bits;
 }
 
 static void fill(Map *m, int x0, int y0, int x1, int y1, uint8_t t)
@@ -89,11 +106,10 @@ static void map_build(Map *m, int id)
     case 3: /* Plains: open grass, nothing else */
         break;
     }
-    for (int y = 0; y < MAP_H; y++)
-        for (int x = 0; x < MAP_W; x++)
-            for (int dy = -1; dy <= 1; dy++)
-                for (int dx = -1; dx <= 1; dx++)
-                    if (map_step_ok(m, x, y, dx, dy)) m->steps[y][x] |= (uint16_t)(1 << STEP_BIT(dx, dy));
+    for (Team team = TEAM_RED; team <= TEAM_BLUE; team++)
+        for (int size = 1; size <= MAX_SIZE; size++)
+            for (int y = 0; y < MAP_H; y++)
+                for (int x = 0; x < MAP_W; x++) m->steps[team][size - 1][y][x] = steps_from(m, team, size, x, y);
 }
 
 const Map *map_get(int id)
@@ -111,6 +127,15 @@ const Map *map_get(int id)
 /* ------------------------------------------------------------------------ *
  * Armies
  * ------------------------------------------------------------------------ */
+int place_covers(Placement p, int x, int y)
+{
+    int size = UNIT_DEFS[p.type].size;
+    return x >= p.x && x < p.x + size && y <= p.y && y > p.y - size;
+}
+
+int32_t place_center_x(Placement p) { return p.x * FIX + UNIT_DEFS[p.type].size * FIX / 2; }
+int32_t place_center_y(Placement p) { return (p.y + 1) * FIX - UNIT_DEFS[p.type].size * FIX / 2; }
+
 int army_cost(const Army *a)
 {
     int c = 0;
@@ -133,23 +158,35 @@ int army_cmp(const Army *a, const Army *b)
     return 0;
 }
 
+/* Marks the tiles p takes up in taken, unless it can't stand there. */
+static const char *take_tiles(const Map *m, Placement p, uint8_t taken[MAP_H][HALF_W])
+{
+    int size = UNIT_DEFS[p.type].size;
+    for (int y = p.y - size + 1; y <= p.y; y++)
+        for (int x = p.x; x < p.x + size; x++) {
+            if (x >= HALF_W || y < 0 || y >= MAP_H) return "unit outside own half";
+            if (tile_blocks_move(m->t[y][x]))       return "unit on water/building";
+            if (taken[y][x])                        return "two units on one tile";
+            taken[y][x] = 1;
+        }
+    return NULL;
+}
+
 /* The one place that says what a legal army is. Checked against the left
  * half, which is the player's own frame (maps are mirror-symmetric). */
 const char *army_validate(const Rules *r, const Army *a)
 {
     const Map *m = map_get(r->mapid);
+    uint8_t taken[MAP_H][HALF_W] = { { 0 } };
     if (a->n <= 0)         return "army has no units";
     if (a->n > MAX_PLACED) return "too many units";
     for (int i = 0; i < a->n; i++) {
         const Placement *p = &a->p[i];
         if (p->type >= U_TYPES)                 return "unknown unit type";
-        if (p->x >= HALF_W || p->y >= MAP_H)    return "unit outside own half";
-        if (tile_blocks_move(m->t[p->y][p->x])) return "unit on water/building";
+        const char *err = take_tiles(m, *p, taken);
+        if (err)                                return err;
         if (p->goal != GOAL_NEAREST && p->goal != UNIT_DEFS[p->type].goal) return "unit can't follow its order";
-        if (i == 0) continue;
-        int prev = place_cell(a->p[i - 1]), cell = place_cell(*p);
-        if (cell == prev)                       return "two units on one tile";
-        if (cell < prev)                        return "units out of order";
+        if (i && place_cell(*p) < place_cell(a->p[i - 1])) return "units out of order";
     }
     if (army_cost(a) > r->budget) return "army over budget";
     return NULL;
@@ -177,7 +214,7 @@ int army_add(const Rules *r, Army *a, Placement p)
 void army_remove_at(Army *a, int x, int y)
 {
     for (int i = 0; i < a->n; i++)
-        if (a->p[i].x == x && a->p[i].y == y) {
+        if (place_covers(a->p[i], x, y)) {
             memmove(&a->p[i], &a->p[i + 1], (size_t)(a->n - i - 1) * sizeof a->p[0]);
             a->n--;
             return;

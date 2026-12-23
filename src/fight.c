@@ -107,10 +107,11 @@ static Vector2 unit_at(const Fight *f, int i)
 static void draw_hp_bar(float cx, float cy, float hpfrac, float trail, HpBars shown)
 {
     if (shown == HP_BARS_OFF || (shown == HP_BARS_DAMAGED && hpfrac >= 1.0f)) return;
-    float x = cx - 10, y = cy - 17;
-    DrawRectangleRec((Rectangle){ x, y, 20, 3 }, (Color){ 30, 30, 30, 220 });
-    DrawRectangleRec((Rectangle){ x, y, 20 * trail, 3 }, (Color){ 255, 236, 170, 255 });
-    DrawRectangleRec((Rectangle){ x, y, 20 * hpfrac, 3 }, (Color){ 90, 230, 90, 255 });
+    const float W = 10 * BIG_PX, H = 2 * BIG_PX;
+    float x = cx - W / 2, y = cy - 18;
+    DrawRectangleRec((Rectangle){ x, y, W, H }, (Color){ 30, 30, 30, 220 });
+    DrawRectangleRec((Rectangle){ x, y, W * trail, H }, (Color){ 255, 236, 170, 255 });
+    DrawRectangleRec((Rectangle){ x, y, W * hpfrac, H }, (Color){ 90, 230, 90, 255 });
 }
 
 /* A dead unit swells, white, then bursts into pieces of its team's colour. */
@@ -193,9 +194,13 @@ static Vector2 shake_of(const Marks *craters)
     return craters->n ? landing_shake(craters->at[(craters->n - 1) % MAX_MARKS].age) : (Vector2){ 0 };
 }
 
-static void draw_battle(const Fight *f, HpBars bars)
+void draw_fight_board(const Game *g)
 {
+    const Fight *f = &g->fight;
     const Sim *s = &f->sim;
+    Vector2 shake = shake_of(&f->craters);
+    rlPushMatrix();
+    rlTranslatef(shake.x, shake.y, 0);
     draw_map(s->map);
     for (int i = 0; i < marks_kept(&f->craters); i++) {
         const Mark *m = &f->craters.at[i];
@@ -203,7 +208,7 @@ static void draw_battle(const Fight *f, HpBars bars)
     }
     draw_shots(f, 0);
     for (int i = 0; i < s->nu; i++)
-        if (s->u[i].alive) draw_unit(f, i, bars);
+        if (s->u[i].alive) draw_unit(f, i, g->settings.v[SET_HP_BARS]);
     for (int i = 0; i < s->nu; i++) {
         const Look *l = &f->look[i];
         if (!s->u[i].alive) draw_death(&s->u[i], l, team_color(s->u[i].team));
@@ -218,17 +223,13 @@ static void draw_battle(const Fight *f, HpBars bars)
         const Mark *m = &f->numbers.at[i];
         draw_damage((Vector2){ m->x, m->y }, m->value, m->seed, m->age);
     }
+    rlPopMatrix();
 }
 
 void draw_fight(const Game *g)
 {
     const Fight *f = &g->fight;
     const Sim *s = &f->sim;
-    Vector2 shake = shake_of(&f->craters);
-    rlPushMatrix();
-    rlTranslatef(shake.x, shake.y, 0);
-    draw_battle(f, g->settings.v[SET_HP_BARS]);
-    rlPopMatrix();
     int alive[2] = { 0, 0 };
     for (int i = 0; i < s->nu; i++) if (s->u[i].alive) alive[s->u[i].team]++;
 

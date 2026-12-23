@@ -76,16 +76,23 @@ void update_sandbox(Game *g)
     click_army(g, &b->rules, side, half);
 }
 
+void draw_sandbox_board(const Game *g)
+{
+    const Sandbox *b = &g->sandbox;
+    Team half = mouse_half();
+    draw_map(map_get(b->rules.mapid));
+    draw_middle_line();
+    for (Team t = TEAM_RED; t <= TEAM_BLUE; t++) draw_army(&b->side[t], t, team_color(t));
+    draw_preview(g, &b->rules, &b->side[half], half, team_color(half));
+}
+
 void draw_sandbox(const Game *g)
 {
     const Sandbox *b = &g->sandbox;
-    draw_map(map_get(b->rules.mapid));
-    DrawRectangle(MAP_PX / 2 - 1, 0, 2, MAP_PY, WHITE);
     int y = MAP_PY + 6;
     DrawText(TextFormat("SANDBOX  map: %s", MAP_NAMES[b->rules.mapid]), 8, y, 18, RAYWHITE);
     for (Team t = TEAM_RED; t <= TEAM_BLUE; t++) {
         const Army *a = &b->side[t];
-        draw_army(a, t, team_color(t));
         DrawText(TextFormat("%s: %d points, %d/%d units", half_name(t), army_cost(a), a->n, MAX_PLACED),
                  320 + t * 320, y, 18, team_color(t));
     }
@@ -96,5 +103,4 @@ void draw_sandbox(const Game *g)
     DrawText("On the half under the mouse:   C clear   R random army   Ctrl+C copy its code   Ctrl+V paste a code",
              8, y + 62, 14, LIGHTGRAY);
     DrawText(g->status, 8, y + 106, 14, NOTE_C);
-    draw_preview(g, &b->rules, &b->side[half], half, team_color(half));
 }

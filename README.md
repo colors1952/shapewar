@@ -23,7 +23,8 @@ and watch both armies fight. Offline, 2D, C + raylib.
 
 Menu: click a button (greyed-out ones are locked or don't exist yet);
 SINGLEPLAYER has the campaign, and the sandbox once the campaign is beaten;
-MULTIPLAYER goes to placement, SETTINGS has video, interface and gameplay pages (sound is greyed
+MULTIPLAYER goes to placement, SETTINGS has video (fullscreen, and pixelated or sharp graphics),
+interface and gameplay pages (sound is greyed
 out; click a setting to change it, saved in shapewar.cfg next to the game;
 RESET PROGRESS on the gameplay page starts the campaign over), INFO shows the project
 link (click it to open). ESC goes back; on the main menu it asks to quit: ENTER quits, ESC cancels.

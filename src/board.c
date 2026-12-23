@@ -74,6 +74,8 @@ Rectangle placement_rect(Placement p, Team half)
     return (Rectangle){ left * TILE, (p.y - size + 1) * TILE, size * TILE, size * TILE };
 }
 
+void draw_middle_line(void) { DrawRectangle(MAP_PX / 2 - BIG_PX / 2, 0, BIG_PX, MAP_PY, WHITE); }
+
 void draw_army(const Army *a, Team half, Color col)
 {
     for (int i = 0; i < a->n; i++) draw_placement(a->p[i], half, col);
@@ -87,7 +89,7 @@ void draw_preview(const Game *g, const Rules *r, const Army *a, Team half, Color
     Army trial = *a;
     int ok = army_add(r, &trial, p);
     Rectangle box = placement_rect(p, half);
-    DrawRectangleLines((int)box.x, (int)box.y, (int)box.width, (int)box.height, ok ? WHITE : (Color){ 255, 80, 80, 255 });
+    DrawRectangleLinesEx(box, BIG_PX, ok ? WHITE : (Color){ 255, 80, 80, 255 });
     if (ok) draw_placement(p, half, col);
 }
 

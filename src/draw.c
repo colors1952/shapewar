@@ -43,42 +43,50 @@ void draw_map(const Map *m)
 /* Draws a unit's body, centred on c; angle 0 = facing +x. */
 typedef void (*DrawBody)(Vector2 c, float angle, Color col, Color edge);
 
+enum { MAX_CORNERS = 6 };
+
+static void draw_outline(const Vector2 *corner, int n, Color edge)
+{
+    for (int i = 0; i < n; i++) {
+        DrawLineEx(corner[i], corner[(i + 1) % n], BIG_PX, edge);
+        DrawCircleV(corner[i], BIG_PX / 2.0f, edge);
+    }
+}
+
+static void draw_regular(int sides, float radius, Vector2 c, float angle, Color col, Color edge)
+{
+    Vector2 p[MAX_CORNERS];
+    assert(sides <= MAX_CORNERS);
+    for (int i = 0; i < sides; i++) {
+        float dir = (angle + i * 360.0f / sides) * DEG2RAD;
+        p[i] = (Vector2){ c.x + cosf(dir) * radius, c.y + sinf(dir) * radius };
+    }
+    DrawPoly(c, sides, radius, angle, col);
+    draw_outline(p, sides, edge);
+}
+
 static void body_circle(Vector2 c, float angle, Color col, Color edge)
 {
     (void)angle;
-    DrawCircle((int)c.x, (int)c.y, 9, col);
-    DrawCircleLines((int)c.x, (int)c.y, 9, edge);
+    const float RADIUS = 9;
+    DrawCircleV(c, RADIUS, col);
+    DrawRing(c, RADIUS - BIG_PX / 2.0f, RADIUS + BIG_PX / 2.0f, 0, 360, 40, edge);
 }
-static void body_triangle(Vector2 c, float angle, Color col, Color edge)
-{
-    DrawPoly(c, 3, 11, angle, col);
-    DrawPolyLines(c, 3, 11, angle, edge);
-}
-static void body_square(Vector2 c, float angle, Color col, Color edge)
-{
-    DrawPoly(c, 4, 14, angle + 45, col);
-    DrawPolyLines(c, 4, 14, angle + 45, edge);
-}
-
-static void body_pentagon(Vector2 c, float angle, Color col, Color edge)
-{
-    DrawPoly(c, 5, 22, angle, col);
-    DrawPolyLines(c, 5, 22, angle, edge);
-}
-
-enum { MAX_OUTLINE = 6 };
+static void body_triangle(Vector2 c, float angle, Color col, Color edge) { draw_regular(3, 11, c, angle, col, edge); }
+static void body_square(Vector2 c, float angle, Color col, Color edge)   { draw_regular(4, 14, c, angle + 45, col, edge); }
+static void body_pentagon(Vector2 c, float angle, Color col, Color edge) { draw_regular(5, 22, c, angle, col, edge); }
 
 /* A body with a tip at outline[0], the rest of it in order around the edge, every
  * point in straight view of the tip. */
 static void draw_arrowhead(const Vector2 *outline, int n, Vector2 c, float angle, Color col, Color edge)
 {
     float cs = cosf(angle * DEG2RAD), sn = sinf(angle * DEG2RAD);
-    Vector2 p[MAX_OUTLINE];
-    assert(n <= MAX_OUTLINE);
+    Vector2 p[MAX_CORNERS];
+    assert(n <= MAX_CORNERS);
     for (int i = 0; i < n; i++)
         p[i] = (Vector2){ c.x + outline[i].x * cs - outline[i].y * sn, c.y + outline[i].x * sn + outline[i].y * cs };
     for (int i = 1; i + 1 < n; i++) DrawTriangle(p[0], p[i], p[i + 1], col);   /* counter-clockwise on screen, as raylib needs */
-    for (int i = 0; i < n; i++) DrawLineV(p[i], p[(i + 1) % n], edge);
+    draw_outline(p, n, edge);
 }
 /* flanking: two spikes at the back */
 static void body_dart(Vector2 c, float angle, Color col, Color edge)

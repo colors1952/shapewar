@@ -50,23 +50,29 @@ static void draw_hovered(const CampaignPlay *p)
     draw_unit_card(normal, half == TEAM_RED ? &mine[a->p[i].type] : normal, placement_rect(a->p[i], half));
 }
 
+void draw_level_board(const Game *g)
+{
+    const CampaignPlay *p = &g->campaign;
+    const Army *mine = &p->mine[p->level];
+    const Rules r = campaign_rules(&p->save, p->level);
+    draw_map(map_get(r.mapid));
+    draw_middle_line();
+    draw_army(mine, TEAM_RED, team_color(TEAM_RED));
+    draw_army(&LEVELS[p->level].enemy, TEAM_BLUE, team_color(TEAM_BLUE));
+    draw_preview(g, &r, mine, TEAM_RED, team_color(TEAM_RED));
+}
+
 void draw_level(const Game *g)
 {
     const CampaignPlay *p = &g->campaign;
     const Army *mine = &p->mine[p->level], *enemy = &LEVELS[p->level].enemy;
     const Rules r = campaign_rules(&p->save, p->level);
-    draw_map(map_get(r.mapid));
-    DrawRectangle(MAP_PX / 2 - 1, 0, 2, MAP_PY, WHITE);
-    draw_army(mine, TEAM_RED, team_color(TEAM_RED));
-    draw_army(enemy, TEAM_BLUE, team_color(TEAM_BLUE));
-
     int y = MAP_PY + 6;
     DrawText(TextFormat("LEVEL %d  map: %s   you: %d units   enemy: %d units", p->level + 1,
              MAP_NAMES[r.mapid], mine->n, enemy->n), 8, y, 18, RAYWHITE);
     draw_picker(g, &r, mine, y + 24);
     DrawText("LMB place   RMB remove   C clear   SPACE fight   ESC back", 8, y + 44, 14, LIGHTGRAY);
     DrawText(g->status, 8, y + 106, 14, NOTE_C);
-    draw_preview(g, &r, mine, TEAM_RED, team_color(TEAM_RED));
     draw_hovered(p);
 }
 

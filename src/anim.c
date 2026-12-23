@@ -197,12 +197,23 @@ void draw_sparks(Vector2 c, float angle, float t)
     }
 }
 
+/* 3x5 big pixels a digit: 3 bits a row, from the top */
+static void draw_digits(const char *digits, Vector2 at, Color col)
+{
+    enum { COLS = 3, CELLS = 15 };
+    static const int INK[10] = { 075557, 026227, 071747, 071717, 055711, 074717, 074757, 071111, 075757, 075717 };
+    for (; *digits; digits++, at.x += (COLS + 1) * BIG_PX)
+        for (int i = 0; i < CELLS; i++)
+            if (INK[*digits - '0'] >> (CELLS - 1 - i) & 1)
+                DrawRectangleV((Vector2){ at.x + i % COLS * BIG_PX, at.y + i / COLS * BIG_PX }, (Vector2){ BIG_PX, BIG_PX }, col);
+}
+
 void draw_damage(Vector2 c, int dmg, int seed, float t)
 {
     t /= 0.6f;
     if (t >= 1) return;
     const char *txt = TextFormat("%d", dmg);
-    int x = (int)(c.x + 7 * noise(seed)) - MeasureText(txt, 10) / 2, y = (int)(c.y - 20 - 12 * ease_out(t));
-    DrawText(txt, x + 1, y + 1, 10, Fade(BLACK, 1 - t * t));
-    DrawText(txt, x, y, 10, Fade((Color){ 255, 240, 170, 255 }, 1 - t * t));
+    Vector2 at = { c.x + 7 * noise(seed) - 2 * BIG_PX * (float)TextLength(txt), c.y - 22 - 12 * ease_out(t) };
+    draw_digits(txt, (Vector2){ at.x + BIG_PX, at.y + BIG_PX }, Fade(BLACK, 1 - t * t));
+    draw_digits(txt, at, Fade((Color){ 255, 240, 170, 255 }, 1 - t * t));
 }

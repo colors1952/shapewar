@@ -65,16 +65,26 @@ static void input_append(Input *in, char c)
 }
 
 /* ---- drawing ------------------------------------------------------------ */
-/* the map, your army and the HUD: what both lobby modes show */
-static void draw_lobby(const Game *g)
+static void draw_my_side(const Lobby *l)
 {
-    const Lobby *l = &g->lobby;
     draw_map(map_get(l->rules.mapid));
     /* you always place on the left half; shade the other one */
     DrawRectangle(HALF_W * TILE, 0, HALF_W * TILE, MAP_PY, (Color){ 0, 0, 0, 120 });
-    DrawRectangle(MAP_PX / 2 - 1, 0, 2, MAP_PY, WHITE);
+    draw_middle_line();
     draw_army(&l->mine, TEAM_RED, MINE_C);
+}
 
+void draw_place_board(const Game *g)
+{
+    draw_my_side(&g->lobby);
+    draw_preview(g, &g->lobby.rules, &g->lobby.mine, TEAM_RED, MINE_C);
+}
+
+void draw_type_code_board(const Game *g) { draw_my_side(&g->lobby); }
+
+void draw_place(const Game *g)
+{
+    const Lobby *l = &g->lobby;
     int y = MAP_PY + 6;
     DrawText(TextFormat("PLACEMENT  map: %s   budget: %d/%d", MAP_NAMES[l->rules.mapid],
              army_cost(&l->mine), l->rules.budget), 8, y, 18, RAYWHITE);
@@ -95,15 +105,9 @@ static void draw_lobby(const Game *g)
     DrawText(g->status, 8, y, 14, NOTE_C);
 }
 
-void draw_place(const Game *g)
-{
-    draw_lobby(g);
-    draw_preview(g, &g->lobby.rules, &g->lobby.mine, TEAM_RED, MINE_C);
-}
-
 void draw_type_code(const Game *g)
 {
-    draw_lobby(g);
+    draw_place(g);
     const Input *in = &g->input;
     char grouped[sizeof in->text * 2];
     DrawRectangle(0, MAP_PY / 2 - 60, MAP_PX, 120, (Color){ 0, 0, 0, 220 });

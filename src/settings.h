@@ -5,10 +5,11 @@
 #ifndef SETTINGS_H
 #define SETTINGS_H
 
-typedef enum { SET_FULLSCREEN, SET_HP_BARS, SET_CHECKSUM, SET_FIGHT_SPEED, SET_COUNT } SettingId;
+typedef enum { SET_FULLSCREEN, SET_GRAPHICS, SET_HP_BARS, SET_CHECKSUM, SET_FIGHT_SPEED, SET_COUNT } SettingId;
 
 /* the values of each setting; the first is the default */
 typedef enum { FULLSCREEN_OFF, FULLSCREEN_ON, FULLSCREEN_COUNT } Fullscreen;
+typedef enum { GRAPHICS_PIXELATED, GRAPHICS_SHARP, GRAPHICS_COUNT } Graphics;   /* of the map and what is on it */
 typedef enum { HP_BARS_DAMAGED, HP_BARS_ALWAYS, HP_BARS_OFF, HP_BARS_COUNT } HpBars;
 typedef enum { CHECKSUM_ON, CHECKSUM_OFF, CHECKSUM_COUNT } Checksum;
 enum { FIGHT_SPEED_COUNT = 5 };      /* value = speed shift: fights start at x(1 << value) */

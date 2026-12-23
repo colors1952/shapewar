@@ -21,6 +21,7 @@ Placement selected_at(const Game *g, int tx, int ty);
 void click_army(Game *g, const Rules *r, Army *a, Team half);
 
 Rectangle placement_rect(Placement p, Team half);   /* the tiles it takes up, in pixels */
+void draw_middle_line(void);
 void draw_army(const Army *a, Team half, Color col);
 /* what a left click would add to *a, or just a red outline if it can't stand there */
 void draw_preview(const Game *g, const Rules *r, const Army *a, Team half, Color col);

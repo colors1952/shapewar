@@ -1,6 +1,7 @@
 /*
  * game.h - the front end's state, and the screens that update and draw it. main.c
- * runs the screen of the current mode; a screen moves on by setting g->mode.
+ * runs the screen of the current mode; a screen moves on by setting g->mode. A screen
+ * with a map draws that and what is on it in its draw_..._board, the rest in its draw_....
  * All game rules live in lobby.c, campaign.c, world.c and sim.c.
  */
 #ifndef GAME_H
@@ -99,12 +100,15 @@ void draw_menu(const Game *g);
 /* ---- place.c: placing your army and loading the opponent's -------------- */
 int  import_text(Game *g, const char *text);    /* loads an opponent code and says how it went; 1 if loaded */
 void update_place(Game *g);
+void draw_place_board(const Game *g);
 void draw_place(const Game *g);
 void update_type_code(Game *g);
+void draw_type_code_board(const Game *g);
 void draw_type_code(const Game *g);
 
 /* ---- sandbox.c: placing both armies, at any cost ------------------------- */
 void update_sandbox(Game *g);
+void draw_sandbox_board(const Game *g);
 void draw_sandbox(const Game *g);
 
 /* ---- home.c: the campaign's recruits, upgrades and levels ----------------- */
@@ -115,6 +119,7 @@ void draw_campaign(const Game *g);
 /* ---- levels.c: placing for a level, and its fight ------------------------- */
 void open_level(Game *g, int level);
 void update_level(Game *g);
+void draw_level_board(const Game *g);
 void draw_level(const Game *g);
 void update_level_fight(Game *g);
 void draw_level_fight(const Game *g);
@@ -122,6 +127,7 @@ void draw_level_fight(const Game *g);
 /* ---- fight.c: watching the battle --------------------------------------- */
 void start_fight(Game *g, const Sim *start, Seat seat);   /* goes back to the current screen after */
 void update_fight(Game *g);
+void draw_fight_board(const Game *g);
 void draw_fight(const Game *g);
 
 #endif

@@ -6,6 +6,7 @@
 /* Sized by the enums: a value with no text is a NULL hole, which the save/load
  * round trip in test.c trips over. */
 static const char *const FULLSCREEN_TXT[FULLSCREEN_COUNT] = { [FULLSCREEN_OFF] = "OFF", [FULLSCREEN_ON] = "ON" };
+static const char *const GRAPHICS_TXT[GRAPHICS_COUNT] = { [GRAPHICS_PIXELATED] = "PIXELATED", [GRAPHICS_SHARP] = "SHARP" };
 static const char *const HP_BARS_TXT[HP_BARS_COUNT] = {
     [HP_BARS_DAMAGED] = "DAMAGED", [HP_BARS_ALWAYS] = "ALWAYS", [HP_BARS_OFF] = "OFF",
 };
@@ -19,6 +20,7 @@ static const struct {
     int                n;
 } DEFS[SET_COUNT] = {
     [SET_FULLSCREEN]  = { "fullscreen",  "FULLSCREEN",   FULLSCREEN_TXT,  FULLSCREEN_COUNT },
+    [SET_GRAPHICS]    = { "graphics",    "GRAPHICS",     GRAPHICS_TXT,    GRAPHICS_COUNT },
     [SET_HP_BARS]     = { "health_bars", "HEALTH BARS",  HP_BARS_TXT,     HP_BARS_COUNT },
     [SET_CHECKSUM]    = { "checksum",    "SIM CHECKSUM", CHECKSUM_TXT,    CHECKSUM_COUNT },
     [SET_FIGHT_SPEED] = { "fight_speed", "FIGHT SPEED",  FIGHT_SPEED_TXT, FIGHT_SPEED_COUNT },

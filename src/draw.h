@@ -12,6 +12,7 @@
 #define MAP_PY (MAP_H * TILE)
 #define HUD_H  132
 #define WIN_H  (MAP_PY + HUD_H)
+#define BIG_PX 2                 /* a pixel of the pixelated graphics, which is also as wide as outlines are */
 #define NOTE_C ((Color){ 255, 210, 120, 255 })   /* the status line */
 #define GOOD_C ((Color){ 140, 230, 140, 255 })
 #define BAD_C  ((Color){ 240, 130, 110, 255 })

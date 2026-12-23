@@ -7,10 +7,14 @@
  */
 #include "game.h"
 #include "draw.h"
+#include "rlgl.h"
 #include <assert.h>
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
+
+static const Color BACK_C = { 24, 26, 32, 255 };
 
 /* raylib's built-in 'S' is its '5' made one pixel wider, so the two can't be
  * told apart in an army code. Notched corners make it read as curved: the same
@@ -47,38 +51,64 @@ static void set_glyph(Font f, int ch, const char *const rows[])
     UnloadImage(img);
 }
 
-static const struct { void (*update)(Game *); void (*draw)(const Game *); } MODES[MODE_COUNT] = {
-    [MODE_MENU]      = { update_menu,      draw_menu      },
-    [MODE_SINGLEPLAYER] = { update_menu,   draw_menu      },
-    [MODE_INFO]      = { update_menu,      draw_menu      },
-    [MODE_QUIT]      = { update_menu,      draw_menu      },
-    [MODE_SETTINGS]  = { update_menu,      draw_menu      },
-    [MODE_VIDEO]     = { update_menu,      draw_menu      },
-    [MODE_INTERFACE] = { update_menu,      draw_menu      },
-    [MODE_GAMEPLAY]  = { update_menu,      draw_menu      },
-    [MODE_PLACE]     = { update_place,     draw_place     },
-    [MODE_TYPE_CODE] = { update_type_code, draw_type_code },
-    [MODE_SANDBOX]   = { update_sandbox,   draw_sandbox   },
-    [MODE_FIGHT]     = { update_fight,     draw_fight     },
-    [MODE_CAMPAIGN]  = { update_campaign,  draw_campaign  },
-    [MODE_LEVEL]     = { update_level,     draw_level     },
-    [MODE_LEVEL_FIGHT] = { update_level_fight, draw_level_fight },
-    [MODE_COMPLETE]  = { update_menu,      draw_menu      },
-    [MODE_RESET]     = { update_menu,      draw_menu      },
+static const struct {
+    void (*update)(Game *);
+    void (*draw_board)(const Game *);      /* NULL: this screen has no map */
+    void (*draw)(const Game *);
+} MODES[MODE_COUNT] = {
+    [MODE_MENU]          = { update_menu,         NULL,                  draw_menu         },
+    [MODE_SINGLEPLAYER]  = { update_menu,         NULL,                  draw_menu         },
+    [MODE_INFO]          = { update_menu,         NULL,                  draw_menu         },
+    [MODE_QUIT]          = { update_menu,         NULL,                  draw_menu         },
+    [MODE_SETTINGS]      = { update_menu,         NULL,                  draw_menu         },
+    [MODE_VIDEO]         = { update_menu,         NULL,                  draw_menu         },
+    [MODE_INTERFACE]     = { update_menu,         NULL,                  draw_menu         },
+    [MODE_GAMEPLAY]      = { update_menu,         NULL,                  draw_menu         },
+    [MODE_PLACE]         = { update_place,        draw_place_board,      draw_place        },
+    [MODE_TYPE_CODE]     = { update_type_code,    draw_type_code_board,  draw_type_code    },
+    [MODE_SANDBOX]       = { update_sandbox,      draw_sandbox_board,    draw_sandbox      },
+    [MODE_FIGHT]         = { update_fight,        draw_fight_board,      draw_fight        },
+    [MODE_CAMPAIGN]      = { update_campaign,     NULL,                  draw_campaign     },
+    [MODE_LEVEL]         = { update_level,        draw_level_board,      draw_level        },
+    [MODE_LEVEL_FIGHT]   = { update_level_fight,  draw_fight_board,      draw_level_fight  },
+    [MODE_COMPLETE]      = { update_menu,         NULL,                  draw_menu         },
+    [MODE_RESET]         = { update_menu,         NULL,                  draw_menu         },
 };
 
 /* ---- window ------------------------------------------------------------- */
 /* The game is laid out for MAP_PX x WIN_H; fullscreen scales that up and
- * centres it. Returns the camera to draw with and maps the mouse back. */
+ * centres it, as far as a big pixel stays a whole number of pixels on the screen.
+ * Returns the camera to draw with and maps the mouse back. */
 static Camera2D fit_window(int fullscreen)
 {
     if (IsWindowState(FLAG_BORDERLESS_WINDOWED_MODE) != fullscreen) ToggleBorderlessWindowed();
     float w = (float)GetScreenWidth(), h = (float)GetScreenHeight();
-    float zoom = w / MAP_PX < h / WIN_H ? w / MAP_PX : h / WIN_H;
-    Vector2 offset = { (w - MAP_PX * zoom) / 2, (h - WIN_H * zoom) / 2 };
+    float zoom = floorf(fminf(w / MAP_PX, h / WIN_H) * BIG_PX) / BIG_PX;
+    Vector2 offset = { floorf((w - MAP_PX * zoom) / 2), floorf((h - WIN_H * zoom) / 2) };
     SetMouseOffset((int)-offset.x, (int)-offset.y);
     SetMouseScale(1 / zoom, 1 / zoom);
     return (Camera2D){ .offset = offset, .zoom = zoom };
+}
+
+/* ---- pixelated graphics -------------------------------------------------- */
+static void paint_board(RenderTexture2D canvas, const Game *g)
+{
+    BeginTextureMode(canvas);
+    ClearBackground(BACK_C);
+    BeginMode2D((Camera2D){ .zoom = 1.0f / BIG_PX });
+    MODES[g->mode].draw_board(g);
+    EndMode2D();
+    EndTextureMode();
+}
+
+static void draw_canvas(RenderTexture2D canvas)
+{
+    rlDrawRenderBatchActive();
+    rlDisableColorBlend();                 /* painting see-through things left holes in its alpha */
+    DrawTexturePro(canvas.texture, (Rectangle){ 0, 0, (float)canvas.texture.width, (float)-canvas.texture.height },
+                   (Rectangle){ 0, 0, MAP_PX, MAP_PY }, (Vector2){ 0 }, 0, WHITE);
+    rlDrawRenderBatchActive();
+    rlEnableColorBlend();
 }
 
 int main(int argc, char **argv)
@@ -105,18 +135,26 @@ int main(int argc, char **argv)
     snprintf(g.campaign.path, sizeof g.campaign.path, "%sshapewar.sav", GetApplicationDirectory());
     g.campaign.loaded = campaign_load(&g.campaign.save, g.campaign.path);
 
+    RenderTexture2D canvas = LoadRenderTexture(MAP_PX / BIG_PX, MAP_PY / BIG_PX);
+
     while (!g.quit && !WindowShouldClose()) {
         Camera2D view = fit_window(g.settings.v[SET_FULLSCREEN] == FULLSCREEN_ON);
         MODES[g.mode].update(&g);
+        int board = MODES[g.mode].draw_board != NULL;
+        int pixelated = board && g.settings.v[SET_GRAPHICS] == GRAPHICS_PIXELATED;
+        if (pixelated) paint_board(canvas, &g);
         BeginDrawing();
-        ClearBackground((Color){ 24, 26, 32, 255 });
+        ClearBackground(BACK_C);
         BeginScissorMode((int)view.offset.x, (int)view.offset.y, (int)(MAP_PX * view.zoom), (int)(WIN_H * view.zoom));
         BeginMode2D(view);
+        if (pixelated) draw_canvas(canvas);
+        else if (board) MODES[g.mode].draw_board(&g);
         MODES[g.mode].draw(&g);
         EndMode2D();
         EndScissorMode();
         EndDrawing();
     }
+    UnloadRenderTexture(canvas);
     CloseWindow();
     return 0;
 }

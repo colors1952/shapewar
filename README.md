@@ -62,7 +62,8 @@ Fight: SPACE pause - UP/DOWN speed - R restart - ESC back.
     src/sandbox.c      the sandbox: placing both armies
     src/home.c         the campaign's home screen: recruits, upgrade tree, levels
     src/levels.c       playing a campaign level
-    src/fight.c        the fight: runs and draws Sim, with turning, damage and death effects
+    src/fight.c        the fight: runs and draws Sim, and keeps track of what to animate
+    src/anim.[ch]      the animations: attacks, walking, shots, landings, hits, start and victory
     src/board.[ch]     picking and placing units, shared by the placement screens
     src/card.[ch]      the card with a unit's stats, or what an upgrade changes
     src/draw.[ch]      window layout, and drawing the map and units for any screen

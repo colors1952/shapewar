@@ -105,5 +105,5 @@ _Static_assert(sizeof DRAW_BODY / sizeof DRAW_BODY[0] == U_TYPES, "every unit ty
 
 void draw_shape(UnitType type, Goal goal, Color col, float angle, float cx, float cy)
 {
-    DRAW_BODY[type][goal]((Vector2){ cx, cy }, angle, col, (Color){ 15, 15, 20, 255 });
+    DRAW_BODY[type][goal]((Vector2){ cx, cy }, angle, col, (Color){ 15, 15, 20, col.a });
 }

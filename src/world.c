@@ -10,8 +10,8 @@
 
 /* ------------------------------------------------------------------------ *
  * Unit stats. A new shape needs: a UnitType in world.h, a row here, a
- * DRAW_BODY entry in draw.c and its MATCHUPS in test.c (a compile error says so if
- * one of those two is missing). Numbers are placeholders to balance (`make
+ * DRAW_BODY entry in draw.c, an ATTACKS entry in anim.c and its MATCHUPS in test.c (a
+ * compile error says so if one of those three is missing). Numbers are placeholders to balance (`make
  * test` prints who beats whom); changing them changes fights, so bump CODE_VERSION.
  * ------------------------------------------------------------------------ */
 const UnitDef UNIT_DEFS[U_TYPES] = {

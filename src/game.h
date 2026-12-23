@@ -17,16 +17,29 @@ typedef enum {
 } Mode;
 
 typedef struct {                   /* how a unit is drawn, beyond what the sim knows */
-    float   angle;                 /* degrees, 0 = +x, screen y down */
-    float   white;                 /* 1 = just hurt, fading to 0 */
-    float   dead;                  /* seconds since it died, 0 while alive */
-    int32_t x, y;                  /* where it stood... */
-    int     hp;                    /* ...and its hp at the last update */
+    float angle;                   /* degrees, 0 = +x, screen y down */
+    float hurt;                    /* seconds since it was last hurt */
+    float dead;                    /* seconds since it died, 0 while alive */
+    float bar;                     /* its share of health, trailing behind the real one */
+    float walked;                  /* pixels */
+    float gait;                    /* 0 = stands, 1 = walks, easing between them */
+    int   attacked;                /* ticks since its last attack */
+    int   fighting;                /* a foe is in its reach */
 } Look;
 
+typedef struct { float x, y, age; int value, seed; } Mark;   /* pixels, seconds */
+enum { MAX_MARKS = 64 };
+typedef struct {                   /* things that stay on the map a moment: the newest MAX_MARKS */
+    Mark at[MAX_MARKS];
+    int  n;                        /* how many there ever were */
+} Marks;
+
 typedef struct {                   /* MODE_FIGHT */
-    Sim     start, sim;            /* as it began, and now */
+    Sim     start, was, sim;       /* as it began, a tick ago, and now */
     Look    look[MAX_UNITS];       /* by unit index, like sim.u */
+    int     flown[MAX_PROJ];       /* ticks each shot has flown, by index, like sim.pr */
+    Marks   numbers, craters;      /* value: the damage; the splash in sub-units */
+    float   opened, over;          /* seconds since the units began to drop in, and since it was decided */
     Seat    seat;
     Mode    from;                  /* the screen to go back to */
     int     speed_shift, paused;

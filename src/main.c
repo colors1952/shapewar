@@ -63,6 +63,8 @@ static const struct { void (*update)(Game *); void (*draw)(const Game *); } MODE
     [MODE_CAMPAIGN]  = { update_campaign,  draw_campaign  },
     [MODE_LEVEL]     = { update_level,     draw_level     },
     [MODE_LEVEL_FIGHT] = { update_level_fight, draw_level_fight },
+    [MODE_COMPLETE]  = { update_menu,      draw_menu      },
+    [MODE_RESET]     = { update_menu,      draw_menu      },
 };
 
 /* ---- window ------------------------------------------------------------- */

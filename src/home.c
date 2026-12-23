@@ -4,11 +4,12 @@
 #include "game.h"
 #include "rlgl.h"
 #include <math.h>
+#include <string.h>
 
 #define PANEL_W 230
 #define STRIP_Y (MAP_PY + 22)
-#define STEP_X  200                /* tree steps (Upgrade.x, y) -> pixels at zoom 1 */
-#define STEP_Y  100
+#define STEP_X  90                 /* tree steps (Upgrade.x, y) -> pixels at zoom 1 */
+#define STEP_Y  80
 #define NODE_W  160
 #define NODE_H  56
 
@@ -29,18 +30,18 @@ static int level_hot(const Campaign *c)
     return -1;
 }
 
-/* only the types that can be recruited have a row */
-static Rectangle recruit_rect(UnitType type)
+/* only the unlocked types have a row */
+static Rectangle recruit_rect(const Campaign *c, UnitType type)
 {
     int row = 0;
-    for (UnitType t = 0; t < type; t++) row += campaign_limit(t) > 0;
+    for (UnitType t = 0; t < type; t++) row += campaign_limit(c, t) > 0;
     return (Rectangle){ 8, 90 + row * 58, PANEL_W - 16, 52 };
 }
 
-static int recruit_hot(void)
+static int recruit_hot(const Campaign *c)
 {
     for (UnitType t = 0; t < U_TYPES; t++)
-        if (campaign_limit(t) && mouse_on(recruit_rect(t))) return (int)t;
+        if (campaign_limit(c, t) && mouse_on(recruit_rect(c, t))) return (int)t;
     return -1;
 }
 
@@ -58,11 +59,11 @@ static Rectangle node_rect(const TreeView *v, UpgradeId id)
                         o.y + (UPGRADES[id].y * STEP_Y - NODE_H / 2) * zoom, NODE_W * zoom, NODE_H * zoom };
 }
 
-static int upgrade_hot(const TreeView *v)
+static int upgrade_hot(const Campaign *c, const TreeView *v)
 {
     if (!mouse_on(TREE)) return -1;
     for (int id = 0; id < UP_COUNT; id++)
-        if (mouse_on(node_rect(v, id))) return id;
+        if (campaign_upgrade_visible(c, id) && mouse_on(node_rect(v, id))) return id;
     return -1;
 }
 
@@ -70,12 +71,12 @@ static int upgrade_hot(const TreeView *v)
 static float clamp(float v, float lo, float hi) { return fmaxf(lo, fminf(v, hi)); }
 
 /* Drag anywhere but on an upgrade to move, wheel to zoom on the mouse. The tree can't
- * be moved out of view: an upgrade's centre always stays EDGE inside it. */
-static void move_tree(TreeView *v)
+ * be moved out of view: a visible upgrade's centre always stays EDGE inside it. */
+static void move_tree(const Campaign *c, TreeView *v)
 {
     enum { MOST_NOTCHES = 5, EDGE = 40 };
     Vector2 m = GetMousePosition();
-    if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && mouse_on(TREE) && upgrade_hot(v) < 0) {
+    if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && mouse_on(TREE) && upgrade_hot(c, v) < 0) {
         v->dragging = 1;
         v->grab_x = v->x - m.x;
         v->grab_y = v->y - m.y;
@@ -95,6 +96,7 @@ static void move_tree(TreeView *v)
 
     int left = 0, right = 0, top = 0, bottom = 0;
     for (int id = 0; id < UP_COUNT; id++) {
+        if (!campaign_upgrade_visible(c, id)) continue;
         const Upgrade *up = &UPGRADES[id];
         if (up->x < left)   left = up->x;
         if (up->x > right)  right = up->x;
@@ -118,15 +120,25 @@ static void after_trade(Game *g, const char *refused)
     say(g, campaign_save(&p->save, p->path) ? "" : "COULD NOT SAVE THIS.");
 }
 
+void reset_campaign(Game *g)
+{
+    CampaignPlay *p = &g->campaign;
+    campaign_init(&p->save);
+    memset(p->mine, 0, sizeof p->mine);
+    p->loaded = LOAD_OK;
+    g->mode = MODE_CAMPAIGN;
+    say(g, campaign_save(&p->save, p->path) ? "Progress reset." : "COULD NOT SAVE THIS.");
+}
+
 void update_campaign(Game *g)
 {
     CampaignPlay *p = &g->campaign;
     Campaign *c = &p->save;
     if (IsKeyPressed(KEY_ESCAPE)) { g->mode = MODE_SINGLEPLAYER; return; }
-    move_tree(&p->tree);
+    move_tree(c, &p->tree);
 
     int buy = IsMouseButtonPressed(MOUSE_BUTTON_LEFT), refund = IsMouseButtonPressed(MOUSE_BUTTON_RIGHT);
-    int level = level_hot(c), type = recruit_hot(), id = upgrade_hot(&p->tree);
+    int level = level_hot(c), type = recruit_hot(c), id = upgrade_hot(c, &p->tree);
     if (buy && level >= 0)   open_level(g, level);
     if (buy && type >= 0)    after_trade(g, campaign_recruit(c, type));
     if (refund && type >= 0) after_trade(g, campaign_dismiss(c, type));
@@ -162,28 +174,30 @@ static void draw_tree(const Campaign *c, const TreeView *v)
     rlScalef(zoom, zoom, 1);
     for (int id = 0; id < UP_COUNT; id++) {
         const Upgrade *up = &UPGRADES[id];
-        if (up->parent == UP_NONE) continue;
+        if (up->parent == UP_NONE || !campaign_upgrade_visible(c, id)) continue;
         const Upgrade *from = &UPGRADES[up->parent];
         DrawLineEx((Vector2){ from->x * STEP_X, from->y * STEP_Y }, (Vector2){ up->x * STEP_X, up->y * STEP_Y }, 3,
                    c->owned[up->parent] ? GOOD_C : OFF_C);
     }
-    int hot = upgrade_hot(v);
-    for (int id = 0; id < UP_COUNT; id++) draw_node(c, id, id == hot);
+    int hot = upgrade_hot(c, v);
+    for (int id = 0; id < UP_COUNT; id++)
+        if (campaign_upgrade_visible(c, id)) draw_node(c, id, id == hot);
     rlPopMatrix();
 }
 
 static void draw_recruits(const Campaign *c)
 {
-    int hot = recruit_hot();
+    int hot = recruit_hot(c);
     for (UnitType t = 0; t < U_TYPES; t++) {
-        if (!campaign_limit(t)) continue;
-        Rectangle r = recruit_rect(t);
-        int x = (int)r.x, y = (int)r.y, full = c->units[t] >= campaign_limit(t);
+        int limit = campaign_limit(c, t);
+        if (!limit) continue;
+        Rectangle r = recruit_rect(c, t);
+        int x = (int)r.x, y = (int)r.y, full = c->units[t] >= limit;
         int costly = campaign_points(c) < UNIT_DEFS[t].cost;
         DrawRectangleRec(r, BOX_C);
         DrawRectangleLinesEx(r, 2, (int)t == hot ? YELLOW : full || costly ? OFF_C : RAYWHITE);
         draw_shape(t, UNIT_DEFS[t].goal, team_color(TEAM_RED), 0, r.x + 26, r.y + 26);
-        DrawText(TextFormat("%s  %d/%d", UNIT_DEFS[t].name, c->units[t], campaign_limit(t)), x + 52, y + 8, 18, RAYWHITE);
+        DrawText(TextFormat("%s  %d/%d", UNIT_DEFS[t].name, c->units[t], limit), x + 52, y + 8, 18, RAYWHITE);
         DrawText(full ? "full" : points_text(UNIT_DEFS[t].cost), x + 52, y + 31, 14, full || costly ? OFF_C : LIGHTGRAY);
     }
 }
@@ -208,20 +222,22 @@ static void draw_levels(const Campaign *c)
 /* the card of the recruit or upgrade under the mouse */
 static void draw_hovered(const Campaign *c, const TreeView *v)
 {
-    int type = recruit_hot(), id = upgrade_hot(v);
+    int type = recruit_hot(c), id = upgrade_hot(c, v);
     if (type >= 0) {
         UnitDef stats[U_TYPES];
         campaign_stats(c, stats);
-        draw_unit_card(&UNIT_DEFS[type], &stats[type], recruit_rect(type));
+        draw_unit_card(&UNIT_DEFS[type], &stats[type], recruit_rect(c, type));
     }
     if (id >= 0) {
-        Campaign trial = *c;
-        UnitDef without[U_TYPES], with[U_TYPES];
-        trial.owned[id] = 0;
-        campaign_stats(&trial, without);
-        trial.owned[id] = 1;
-        campaign_stats(&trial, with);
-        draw_upgrade_card(&without[UPGRADES[id].type], &with[UPGRADES[id].type], node_rect(v, id));
+        const UnitType changed = UPGRADES[id].type;
+        Campaign without = *c, with = *c;
+        UnitDef before[U_TYPES], after[U_TYPES];
+        without.owned[id] = 0;
+        with.owned[id] = 1;
+        campaign_stats(&without, before);
+        campaign_stats(&with, after);
+        draw_upgrade_card(&before[changed], &after[changed], campaign_limit(&without, changed),
+                          campaign_limit(&with, changed), node_rect(v, id));
     }
 }
 

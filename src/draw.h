@@ -14,6 +14,7 @@
 #define WIN_H  (MAP_PY + HUD_H)
 #define NOTE_C ((Color){ 255, 210, 120, 255 })   /* the status line */
 #define GOOD_C ((Color){ 140, 230, 140, 255 })
+#define BAD_C  ((Color){ 240, 130, 110, 255 })
 
 float px_of(int32_t p);        /* sub-units -> pixels */
 const char *points_text(int n);   /* "1 point", "2 points" */

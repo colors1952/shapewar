@@ -10,8 +10,8 @@ static const struct { const char *label, *unit; } STATS[STAT_COUNT] = {
     [STAT_RANGE] = { "Range", " tiles" }, [STAT_SPEED] = { "Speed", " tiles per second" },
 };
 
-typedef struct { char label[72], value[32], change[32]; } Line;
-typedef struct { const char *name; Line line[STAT_COUNT + 2]; int n; } Card;
+typedef struct { char label[72], value[32], change[32]; int worse; } Line;
+typedef struct { const char *name; Line line[STAT_COUNT + 3]; int n; } Card;
 
 static float stat_of(const UnitDef *d, int stat)
 {
@@ -53,7 +53,7 @@ static void draw_card(const Card *c, Rectangle beside)
         const Line *l = &c->line[i];
         DrawText(l->label, x, y, TEXT, LIGHTGRAY);
         DrawText(l->value, x + VALUE_X, y, TEXT, RAYWHITE);
-        DrawText(l->change, x + VALUE_X + MeasureText(l->value, TEXT) + GAP, y, TEXT, GOOD_C);
+        DrawText(l->change, x + VALUE_X + MeasureText(l->value, TEXT) + GAP, y, TEXT, l->worse ? BAD_C : GOOD_C);
     }
 }
 
@@ -65,15 +65,18 @@ void draw_unit_card(const UnitDef *normal, const UnitDef *now, Rectangle beside)
         float v = stat_of(now, i), more = v - stat_of(normal, i);
         snprintf(l->label, sizeof l->label, "%s", STATS[i].label);
         snprintf(l->value, sizeof l->value, "%s%s", number(v), STATS[i].unit);
+        l->worse = more < 0;
         if (more != 0) snprintf(l->change, sizeof l->change, "(%s%s)", more > 0 ? "+" : "", number(more));
     }
     draw_card(&c, beside);
 }
 
 /* One line each for the first unit type it kills in a different number of hits, and
- * the first that needs a different number to kill it. */
+ * the first that needs a different number to kill it. More damage or health that
+ * changes neither gets a line saying so. */
 static void add_hits(Card *c, const UnitDef *without, const UnitDef *with)
 {
+    if (without->dmg == with->dmg && without->hp == with->hp) return;
     const int stats = c->n;
     for (int t = 0; t < U_TYPES; t++) {
         int before = hits_to_kill(without, &UNIT_DEFS[t]), after = hits_to_kill(with, &UNIT_DEFS[t]);
@@ -93,16 +96,24 @@ static void add_hits(Card *c, const UnitDef *without, const UnitDef *with)
         snprintf(c->line[c->n++].label, sizeof c->line[0].label, "Every fight still takes as many hits as before.");
 }
 
-void draw_upgrade_card(const UnitDef *without, const UnitDef *with, Rectangle beside)
+void draw_upgrade_card(const UnitDef *without, const UnitDef *with, int limit_without, int limit_with,
+                       Rectangle beside)
 {
     Card c = { .name = with->name, .n = STAT_COUNT };
     for (int i = 0; i < STAT_COUNT; i++) {
         Line *l = &c.line[i];
         float before = stat_of(without, i), after = stat_of(with, i);
         int same = before == after;
+        l->worse = after < before;
         snprintf(l->label, sizeof l->label, "%s", STATS[i].label);
         snprintf(l->value, sizeof l->value, "%s%s", number(before), same ? STATS[i].unit : "");
         if (!same) snprintf(l->change, sizeof l->change, "-> %s%s", number(after), STATS[i].unit);
+    }
+    if (limit_without != limit_with) {
+        Line *l = &c.line[c.n++];
+        snprintf(l->label, sizeof l->label, "Limit");
+        snprintf(l->value, sizeof l->value, "%d", limit_without);
+        snprintf(l->change, sizeof l->change, "-> %d", limit_with);
     }
     add_hits(&c, without, with);
     draw_card(&c, beside);

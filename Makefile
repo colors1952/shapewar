@@ -5,7 +5,7 @@
 #   make shapewar.exe -> Windows build, cross-compiled with mingw-w64 (own raylib copy)
 CC      ?= cc
 CFLAGS  ?= -O2 -std=c11 -Wall -Wextra
-CORE     = src/world.c src/sim.c src/armycode.c src/lobby.c src/settings.c src/campaign.c
+CORE     = src/world.c src/sim.c src/armycode.c src/lobby.c src/settings.c src/campaign.c src/campaign_data.c
 HEADERS  = src/world.h src/sim.h src/armycode.h src/lobby.h src/settings.h src/campaign.h src/rng.h
 TESTS    = src/test.c src/test_campaign.c
 GAME     = src/main.c src/menu.c src/place.c src/sandbox.c src/home.c src/levels.c src/fight.c src/board.c src/card.c src/draw.c $(CORE)

@@ -1,5 +1,5 @@
 /*
- * campaign.c - see campaign.h. Prices and payouts are first guesses to tune.
+ * campaign.c - see campaign.h. The levels and upgrades themselves are in campaign_data.c.
  * The save file is one "name=count" line per level, unit type and upgrade, then
  * "end", so a file that was cut short shows.
  */
@@ -7,25 +7,8 @@
 #include <stdio.h>
 #include <string.h>
 
-const Level LEVELS[LEVEL_COUNT] = {
-    /* three circles too far apart to help each other: keep yours together */
-    { MAP_PLAINS, 2, { .n = 3, .p = { { U_CIRCLE, 10,  7, GOAL_NEAREST },
-                                      { U_CIRCLE, 10, 12, GOAL_NEAREST },
-                                      { U_CIRCLE, 10, 17, GOAL_NEAREST } } } },
-    /* too much for three circles: spend the first points on more of them, or better ones */
-    { MAP_PLAINS, 4, { .n = 3, .p = { { U_CIRCLE,   12, 11, GOAL_NEAREST },
-                                      { U_TRIANGLE,  7, 12, GOAL_NEAREST },
-                                      { U_CIRCLE,   12, 13, GOAL_NEAREST } } } },
-};
-
-const Upgrade UPGRADES[UP_COUNT] = {
-    /*                   name             price  parent         type      dmg  hp  x  y */
-    [UP_CIRCLE_DMG] = { "Circle damage",  1,     UP_NONE,       U_CIRCLE, 1,   0,  0, 0 },
-    [UP_CIRCLE_HP]  = { "Circle health",  2,     UP_CIRCLE_DMG, U_CIRCLE, 0,   10, 1, 0 },
-};
-
-/* Free units are owned from the start and can't be sold. A type that isn't
- * listed can't be recruited. */
+/* What a new campaign has. Free units can't be sold; a type with no limit here
+ * is unlocked by an upgrade that raises it. */
 static const struct { int free, limit; } RECRUITS[U_TYPES] = {
     [U_CIRCLE] = { 3, 5 },
 };
@@ -53,6 +36,9 @@ int campaign_win(Campaign *c, int level)
     return paid;
 }
 
+/* the last level only unlocks once all the others are beaten */
+int campaign_complete(const Campaign *c) { return c->wins[LEVEL_COUNT - 1] > 0; }
+
 int campaign_points(const Campaign *c)
 {
     int points = 0;
@@ -65,7 +51,7 @@ int campaign_points(const Campaign *c)
 
 const char *campaign_recruit(Campaign *c, UnitType type)
 {
-    if (c->units[type] >= campaign_limit(type))    return "no room for more of these";
+    if (c->units[type] >= campaign_limit(c, type)) return "no room for more of these";
     if (campaign_points(c) < UNIT_DEFS[type].cost) return "not enough points";
     c->units[type]++;
     return NULL;
@@ -87,6 +73,12 @@ UpgradeState campaign_upgrade_state(const Campaign *c, UpgradeId id)
     return UP_OPEN;
 }
 
+int campaign_upgrade_visible(const Campaign *c, UpgradeId id)
+{
+    UpgradeId parent = UPGRADES[id].parent;
+    return parent == UP_NONE || campaign_upgrade_state(c, parent) != UP_LOCKED;
+}
+
 const char *campaign_buy(Campaign *c, UpgradeId id)
 {
     static const char *const REFUSED[UP_STATE_COUNT] = {
@@ -99,14 +91,22 @@ const char *campaign_buy(Campaign *c, UpgradeId id)
 
 const char *campaign_refund(Campaign *c, UpgradeId id)
 {
+    const Upgrade *up = &UPGRADES[id];
     if (!c->owned[id]) return "not owned";
     for (int i = 0; i < UP_COUNT; i++)
         if (c->owned[i] && UPGRADES[i].parent == id) return "refund the upgrades after it first";
+    if (up->limit && c->units[up->type] > campaign_limit(c, up->type) - up->limit) return "refund the units it made room for first";
     c->owned[id] = 0;
     return NULL;
 }
 
-int campaign_limit(UnitType type) { return RECRUITS[type].limit; }
+int campaign_limit(const Campaign *c, UnitType type)
+{
+    int limit = RECRUITS[type].limit;
+    for (int i = 0; i < UP_COUNT; i++)
+        if (c->owned[i] && UPGRADES[i].type == type) limit += UPGRADES[i].limit;
+    return limit;
+}
 
 Rules campaign_rules(const Campaign *c, int level)
 {
@@ -119,8 +119,12 @@ void campaign_stats(const Campaign *c, UnitDef out[U_TYPES])
     for (int i = 0; i < UP_COUNT; i++) {
         if (!c->owned[i]) continue;
         const Upgrade *up = &UPGRADES[i];
-        out[up->type].dmg += up->dmg;
-        out[up->type].hp  += up->hp;
+        UnitDef *d = &out[up->type];
+        d->dmg      += up->dmg;
+        d->hp       += up->hp;
+        d->cooldown += up->cooldown;
+        d->speed    += up->speed;
+        d->range    += up->range;
     }
 }
 

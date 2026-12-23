@@ -86,7 +86,9 @@ void update_level_fight(Game *g)
     Verdict v = lobby_verdict(g->fight.seat, g->fight.sim.outcome);
     if (v == VERDICT_RUNNING) return;
     if (!p->result[0]) count_result(p, v);         /* once, however often it is watched again */
-    if (IsKeyPressed(KEY_ENTER)) { g->mode = MODE_CAMPAIGN; g->status[0] = 0; }
+    if (!IsKeyPressed(KEY_ENTER)) return;
+    g->mode = v == VERDICT_WIN && p->level == LEVEL_COUNT - 1 ? MODE_COMPLETE : MODE_CAMPAIGN;
+    g->status[0] = 0;
 }
 
 void draw_level_fight(const Game *g)

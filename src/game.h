@@ -13,7 +13,7 @@ typedef enum {
     MODE_MENU, MODE_SINGLEPLAYER, MODE_INFO, MODE_QUIT,
     MODE_SETTINGS, MODE_VIDEO, MODE_INTERFACE, MODE_GAMEPLAY,
     MODE_PLACE, MODE_TYPE_CODE, MODE_SANDBOX, MODE_FIGHT,
-    MODE_CAMPAIGN, MODE_LEVEL, MODE_LEVEL_FIGHT, MODE_COUNT
+    MODE_CAMPAIGN, MODE_LEVEL, MODE_LEVEL_FIGHT, MODE_COMPLETE, MODE_RESET, MODE_COUNT
 } Mode;
 
 typedef struct {                   /* how a unit is drawn, beyond what the sim knows */
@@ -95,6 +95,7 @@ void update_sandbox(Game *g);
 void draw_sandbox(const Game *g);
 
 /* ---- home.c: the campaign's recruits, upgrades and levels ----------------- */
+void reset_campaign(Game *g);                   /* a new campaign, saved over the old one, and goes to it */
 void update_campaign(Game *g);
 void draw_campaign(const Game *g);
 
